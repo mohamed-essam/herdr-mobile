@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## Unreleased
 
+- Fixed: a chat whose messages kept jumping around and whose context meter flickered. A Claude Code background
+  job (`CLAUDE_CODE_SESSION_KIND=bg`, or the daemon's warm spare) started from a pane inherits its
+  `HERDR_PANE_ID`, so its herdr-chat claimed the same pane and the companion swapped between the two sessions'
+  histories every second. Background sessions now leave the pane alone. Run `/reload-plugins` in running sessions
+  (or restart them) to pick it up.
 - Chat view for Hermes panes (companion protocol 13): the new `herdr-hermes` Hermes plugin
   (`hermes/herdr-hermes`, Python 3.10+, standard library only) streams a Hermes session to the companion's chat
   socket, the same `/sync` protocol the herdr-chat plugin speaks: history, replies, tool calls and results, the

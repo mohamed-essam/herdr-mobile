@@ -1039,6 +1039,13 @@ describe('herdr-chat', () => {
     expect(w.syncs.length).toBe(0)
   })
 
+  test('a background session (a bg job or its spare) leaves the pane alone', async ($, on) => {
+    const w = world(on, { env: { CLAUDE_CODE_SESSION_KIND: 'bg' } })
+    await start($)
+    await w.clock.advance(3000)
+    expect(w.syncs.length).toBe(0)
+  })
+
   test('history comes from the transcript named by classic.SessionStart', async ($, on) => {
     const w = world(on)
     w.files['/t/p1.jsonl'] = TRANSCRIPT
