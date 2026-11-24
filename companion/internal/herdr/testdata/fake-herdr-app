@@ -1,0 +1,27 @@
+#!/bin/sh
+# Fake herdr-app for tests. Modes via FAKE_APP_MODE: ok | closed | error.
+echo "$*" >> "$FAKE_APP_LOG"
+mode="${FAKE_APP_MODE:-ok}"
+case "$1" in
+ls)
+  if [ "$mode" = closed ]; then
+    echo "window not open" >&2
+    exit 1
+  fi
+  cat <<'JSON'
+{"spaces":[{"id":"sp1","name":"Space One","folder":"/tmp/x","active":true,"tabs":[
+{"id":"tb1","name":"1","active":true,"terminals":[{"terminal":"t1","pane":"pA"}]},
+{"id":"tb2","name":"2","active":false,"terminals":[{"terminal":"t2","pane":"pB"}]}]}]}
+JSON
+  ;;
+do)
+  if [ "$mode" = error ]; then
+    echo '{"error":"no such space"}'
+    exit 1
+  fi
+  echo '{"pane":"pN","terminal":"tN"}'
+  ;;
+*)
+  exit 2
+  ;;
+esac
