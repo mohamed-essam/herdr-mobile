@@ -122,3 +122,19 @@ type worktreeListResult struct {
 	Type      string          `json:"type"`
 	Worktrees []WorktreeEntry `json:"worktrees"`
 }
+
+// Snapshot is the phone-facing view built from hc terminals and the app layout.
+type Snapshot struct {
+	Panes      []PaneInfo
+	Workspaces []WorkspaceInfo
+	Tabs       []TabInfo
+	Helpers    []BlockedHelper
+}
+
+// BlockedHelper is a blocked terminal outside any space, attributed to the
+// nearest shown ancestor pane.
+type BlockedHelper struct {
+	Address        string
+	AncestorPaneID string
+	Name           string
+}
