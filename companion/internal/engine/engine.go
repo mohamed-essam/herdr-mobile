@@ -65,6 +65,9 @@ type Engine struct {
 	// the helpers already blocked (like panes on first sight) so a restart
 	// does not push them again. Poll goroutine only.
 	helpersSeen bool
+	// pollTimeout bounds each poll's hc calls, so a core that accepts but
+	// never answers cannot wedge polling and pushes.
+	pollTimeout time.Duration
 }
 
 func New(cfg Config) *Engine {
@@ -84,7 +87,7 @@ func New(cfg Config) *Engine {
 		cfg.Agents = []string{"claude", "codex"}
 	}
 	c := herdr.New(cfg.SocketPath, cfg.AppBin, cfg.Agents)
-	e := &Engine{cfg: cfg, src: c, store: state.NewStore(), helpers: map[string]bool{}}
+	e := &Engine{cfg: cfg, src: c, store: state.NewStore(), helpers: map[string]bool{}, pollTimeout: defaultPollTimeout}
 	e.srv = wsserver.NewServer(wsserver.AllowAll{}, c)
 	e.srv.SetAttachArgv(wsserver.HCAttachArgv(cfg.HCBin))
 	e.hub = chatbridge.NewHub(nil)
@@ -234,8 +237,14 @@ func (e *Engine) pollLoop(ctx context.Context) {
 	}
 }
 
+const defaultPollTimeout = 10 * time.Second
+
+// pollOnce runs one poll. Its hc calls and pushes share a pollTimeout
+// deadline; the finished debounce it may start keeps the long-lived ctx.
 func (e *Engine) pollOnce(ctx context.Context) {
-	snap, err := e.src.Snapshot(ctx)
+	pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
+	defer cancel()
+	snap, err := e.src.Snapshot(pctx)
 	if err != nil {
 		return
 	}
@@ -245,7 +254,7 @@ func (e *Engine) pollOnce(ctx context.Context) {
 			e.hub.Drop(ch.PaneID)
 			e.srv.Broadcast(proto.PaneRemoved(ch.PaneID))
 			// A closed pane's notification would only lead nowhere.
-			e.fire(ctx, notify.Clear(ch.PaneID, ch.Pane.WorkspaceID))
+			e.fire(pctx, notify.Clear(ch.PaneID, ch.Pane.WorkspaceID))
 		} else {
 			e.srv.Broadcast(proto.PaneUpdate(ch.Pane))
 		}
@@ -256,12 +265,12 @@ func (e *Engine) pollOnce(ctx context.Context) {
 		e.srv.Broadcast(proto.WorkspacesSnapshot(e.store.Workspaces()))
 	}
 	for _, tr := range transitions {
-		e.handleTransition(ctx, tr)
+		e.handleTransition(pctx, ctx, tr)
 	}
 	if e.store.ApplyTabs(snap.Tabs) {
 		e.srv.Broadcast(proto.TabsSnapshot(e.store.Tabs()))
 	}
-	e.handleHelpers(ctx, snap.Helpers)
+	e.handleHelpers(pctx, snap.Helpers)
 }
 
 // handleHelpers pushes once per blocked episode of a helper terminal,
@@ -288,10 +297,12 @@ func (e *Engine) handleHelpers(ctx context.Context, helpers []herdr.BlockedHelpe
 	e.helpers = now
 }
 
-func (e *Engine) handleTransition(ctx context.Context, tr state.Transition) {
+// handleTransition pushes for one transition. pctx is the poll's short
+// deadline; ctx is the long-lived one the finished debounce waits under.
+func (e *Engine) handleTransition(pctx, ctx context.Context, tr state.Transition) {
 	body := ""
 	if tr.To == "blocked" {
-		if txt, err := e.src.ReadPane(ctx, tr.PaneID, "detection", 40); err == nil {
+		if txt, err := e.src.ReadPane(pctx, tr.PaneID, "detection", 40); err == nil {
 			body = lastNonEmptyLine(txt)
 		}
 	}
@@ -320,7 +331,7 @@ func (e *Engine) handleTransition(ctx context.Context, tr state.Transition) {
 		}()
 		return
 	}
-	e.fire(ctx, push)
+	e.fire(pctx, push)
 }
 
 // displayName returns the friendly pane name for notification titles: the

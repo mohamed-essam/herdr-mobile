@@ -110,6 +110,9 @@ type fakeHerdr struct {
 	err   error
 	watch chan struct{}
 	calls int
+	hang  bool // Snapshot blocks until its ctx ends
+
+	readDeadline bool // the last ReadPane ctx had a deadline
 }
 
 func newFakeHerdr(t *testing.T) *fakeHerdr {
@@ -117,15 +120,28 @@ func newFakeHerdr(t *testing.T) *fakeHerdr {
 	return &fakeHerdr{watch: make(chan struct{}, 4)}
 }
 
-func (f *fakeHerdr) Snapshot(context.Context) (herdr.Snapshot, error) {
+func (f *fakeHerdr) Snapshot(ctx context.Context) (herdr.Snapshot, error) {
+	f.mu.Lock()
+	f.calls++
+	hang := f.hang
+	f.mu.Unlock()
+	if hang {
+		// A core that accepts the call but never answers.
+		<-ctx.Done()
+		return herdr.Snapshot{}, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls++
 	return f.snap, f.err
 }
-func (f *fakeHerdr) ReadPane(context.Context, string, string, int) (string, error) { return "", nil }
-func (f *fakeHerdr) Info(context.Context) (string, int)                            { return "0.1.0", 1 }
-func (f *fakeHerdr) Watch(context.Context) <-chan struct{}                         { return f.watch }
+func (f *fakeHerdr) ReadPane(ctx context.Context, _, _ string, _ int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, f.readDeadline = ctx.Deadline()
+	return "", nil
+}
+func (f *fakeHerdr) Info(context.Context) (string, int)    { return "0.1.0", 1 }
+func (f *fakeHerdr) Watch(context.Context) <-chan struct{} { return f.watch }
 
 func (f *fakeHerdr) Calls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.calls }
 
@@ -501,5 +517,61 @@ func TestHelperStartupSightingNeedsSuccessfulPoll(t *testing.T) {
 	case m := <-got:
 		t.Fatalf("push on the first successful poll: %v", m)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// A core that never answers must not wedge polling: each poll gives up after
+// its timeout.
+func TestPollOnceTimesOut(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.mu.Lock()
+	f.hang = true
+	f.mu.Unlock()
+	e := newEngine(f, Config{})
+	e.pollTimeout = 100 * time.Millisecond
+	done := make(chan struct{})
+	go func() { e.pollOnce(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pollOnce wedged on a core that never answers")
+	}
+}
+
+func TestPollOnceReadPaneHasDeadline(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "working"}})
+	e := newEngine(f, Config{})
+	ctx := context.Background()
+	e.pollOnce(ctx)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "blocked"}})
+	e.pollOnce(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.readDeadline {
+		t.Fatal("ReadPane for a blocked transition ran without a deadline")
+	}
+}
+
+// The finished debounce outlives the poll that started it: it must not run
+// under the poll's short-lived context.
+func TestFinishedFiresAfterDebounce(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "working"}})
+	pushSrv, got := pushRecorder(t)
+	e := newEngine(f, Config{DebounceFinished: 100 * time.Millisecond})
+	e.setEndpoint(pushSrv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.pollOnce(ctx)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "idle"}})
+	e.pollOnce(ctx)
+	select {
+	case m := <-got:
+		if m["kind"] != "finished" {
+			t.Fatalf("push: %v", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no finished push after the debounce")
 	}
 }
