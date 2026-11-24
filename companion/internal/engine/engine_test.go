@@ -419,6 +419,7 @@ func TestHelperBlockedPushesOnce(t *testing.T) {
 	e := newEngine(f, Config{})
 	e.setEndpoint(pushSrv.URL)
 	ctx := context.Background()
+	e.pollOnce(ctx) // first poll: nothing blocked yet
 
 	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
 	for i := 0; i < 3; i++ {
@@ -447,4 +448,58 @@ func TestHelperBlockedPushesOnce(t *testing.T) {
 	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
 	e.pollOnce(ctx)
 	check()
+}
+
+// A helper already blocked when the companion starts was pushed by the
+// previous run (or the person is looking at it): the first poll only records
+// it, like panes on first sight. Leaving and re-blocking pushes again.
+func TestHelperBlockedAtStartupDoesNotPush(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "working"}})
+	pushSrv, got := pushRecorder(t)
+	e := newEngine(f, Config{})
+	e.setEndpoint(pushSrv.URL)
+	ctx := context.Background()
+
+	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
+	e.pollOnce(ctx)
+	e.pollOnce(ctx)
+	select {
+	case m := <-got:
+		t.Fatalf("startup push for an already-blocked helper: %v", m)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	f.SetHelpers(nil)
+	e.pollOnce(ctx)
+	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
+	e.pollOnce(ctx)
+	select {
+	case m := <-got:
+		if m["kind"] != "blocked" || m["paneId"] != "t1" {
+			t.Fatalf("bad helper push: %v", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no push after re-block")
+	}
+}
+
+// A failed first poll does not count as the startup sighting.
+func TestHelperStartupSightingNeedsSuccessfulPoll(t *testing.T) {
+	f := newFakeHerdr(t)
+	pushSrv, got := pushRecorder(t)
+	e := newEngine(f, Config{})
+	e.setEndpoint(pushSrv.URL)
+	ctx := context.Background()
+
+	f.SetErr(errors.New("hc down"))
+	e.pollOnce(ctx)
+	f.SetErr(nil)
+	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
+	e.pollOnce(ctx)
+	select {
+	case m := <-got:
+		t.Fatalf("push on the first successful poll: %v", m)
+	case <-time.After(150 * time.Millisecond):
+	}
 }

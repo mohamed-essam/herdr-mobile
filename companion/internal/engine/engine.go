@@ -61,6 +61,10 @@ type Engine struct {
 	// helpers holds the addresses of helper terminals currently blocked;
 	// poll goroutine only.
 	helpers map[string]bool
+	// helpersSeen is set by the first successful poll, which only records
+	// the helpers already blocked (like panes on first sight) so a restart
+	// does not push them again. Poll goroutine only.
+	helpersSeen bool
 }
 
 func New(cfg Config) *Engine {
@@ -262,12 +266,14 @@ func (e *Engine) pollOnce(ctx context.Context) {
 
 // handleHelpers pushes once per blocked episode of a helper terminal,
 // attributed to its ancestor pane. A helper that leaves the list is
-// forgotten so a later re-block pushes again.
+// forgotten so a later re-block pushes again. The first call only records.
 func (e *Engine) handleHelpers(ctx context.Context, helpers []herdr.BlockedHelper) {
 	now := map[string]bool{}
+	first := !e.helpersSeen
+	e.helpersSeen = true
 	for _, h := range helpers {
 		now[h.Address] = true
-		if e.helpers[h.Address] {
+		if first || e.helpers[h.Address] {
 			continue
 		}
 		ws := ""
