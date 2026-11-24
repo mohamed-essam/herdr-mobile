@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -45,9 +47,43 @@ type DoResult struct {
 var ErrWindowNotOpen = &RPCError{Code: "window_not_open", Message: "the herdr-app window is not open"}
 
 // App wraps the herdr-app CLI.
-type App struct{ bin string }
+type App struct {
+	bin  string
+	logf func(format string, args ...any)
 
-func NewApp(bin string) *App { return &App{bin: bin} }
+	mu     sync.Mutex
+	window windowState // last seen by Ls, for logging transitions only
+}
+
+type windowState int
+
+const (
+	windowUnknown windowState = iota
+	windowOpen
+	windowClosed
+)
+
+func NewApp(bin string) *App { return &App{bin: bin, logf: log.Printf} }
+
+// noteWindow logs when the window's state changes: open->closed (or closed
+// at start) with the reason, and closed->open. A closed window is polled
+// every few seconds, so repeats stay quiet.
+func (a *App) noteWindow(open bool, format string, args ...any) {
+	a.mu.Lock()
+	prev := a.window
+	if open {
+		a.window = windowOpen
+	} else {
+		a.window = windowClosed
+	}
+	a.mu.Unlock()
+	switch {
+	case !open && prev != windowClosed:
+		a.logf("herdr-app window closed: "+format, args...)
+	case open && prev == windowClosed:
+		a.logf("herdr-app window open")
+	}
+}
 
 func (a *App) run(ctx context.Context, timeout time.Duration, args ...string) (stdout []byte, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -56,6 +92,9 @@ func (a *App) run(ctx context.Context, timeout time.Duration, args ...string) (s
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err = cmd.Run()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = context.DeadlineExceeded
+	}
 	return out.Bytes(), strings.TrimSpace(errb.String()), err
 }
 
@@ -63,7 +102,7 @@ func (a *App) run(ctx context.Context, timeout time.Duration, args ...string) (s
 func (a *App) Ls(ctx context.Context) (*Layout, error) {
 	out, stderr, err := a.run(ctx, 5*time.Second, "ls")
 	if err != nil {
-		log.Printf("herdr-app ls: %v: %s", err, stderr)
+		a.noteWindow(false, "ls: %v: %s", err, stderr)
 		return nil, ErrWindowNotOpen
 	}
 	var probe struct {
@@ -71,14 +110,15 @@ func (a *App) Ls(ctx context.Context) (*Layout, error) {
 	}
 	_ = json.Unmarshal(out, &probe)
 	if probe.Error != "" {
-		log.Printf("herdr-app ls: %s", probe.Error)
+		a.noteWindow(false, "ls: %s", probe.Error)
 		return nil, ErrWindowNotOpen
 	}
 	var l Layout
 	if err := json.Unmarshal(out, &l); err != nil {
-		log.Printf("herdr-app ls: bad json: %v", err)
+		a.noteWindow(false, "ls: bad json: %v", err)
 		return nil, ErrWindowNotOpen
 	}
+	a.noteWindow(true, "")
 	return &l, nil
 }
 
@@ -99,6 +139,9 @@ func (a *App) Do(ctx context.Context, cmd string, args map[string]any) (DoResult
 	jsonErr := json.Unmarshal(out, &res)
 	if jsonErr == nil && res.Error != "" {
 		return DoResult{}, &RPCError{Code: "app_error", Message: res.Error}
+	}
+	if errors.Is(runErr, context.DeadlineExceeded) {
+		return DoResult{}, &RPCError{Code: "app_error", Message: fmt.Sprintf("herdr-app do %s timed out", cmd)}
 	}
 	if runErr != nil {
 		msg := stderr

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fake herdr-app for tests. Modes via FAKE_APP_MODE: ok | closed | error.
+# Fake herdr-app for tests. Modes via FAKE_APP_MODE: ok | closed | error | hang.
 echo "$*" >> "$FAKE_APP_LOG"
 mode="${FAKE_APP_MODE:-ok}"
 case "$1" in
@@ -22,6 +22,9 @@ do)
   if [ "$mode" = error ]; then
     echo '{"error":"no such space"}'
     exit 1
+  fi
+  if [ "$mode" = hang ]; then
+    exec sleep 30
   fi
   echo '{"pane":"pN","terminal":"tN"}'
   ;;
