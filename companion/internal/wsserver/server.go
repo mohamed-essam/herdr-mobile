@@ -72,6 +72,11 @@ type client struct {
 	sessions map[string]*termSession
 	smu      sync.Mutex
 	chats    map[string]func() // chat subscriptions by chatKey(pane, agent), guarded by smu
+	// sends carries send_text/send_keys jobs to this connection's single
+	// worker, so a send held by herdr-core (up to 60 s while the person is
+	// drafting on the desktop) never freezes the read loop, and sends from one
+	// phone stay ordered.
+	sends chan func()
 }
 
 // termSession wraps a pty.Session with a closing flag so onExit can tell an
@@ -138,7 +143,7 @@ func (s *Server) Handler() http.Handler {
 		if err != nil {
 			return
 		}
-		c := &client{conn: conn, send: make(chan []byte, 64), sessions: map[string]*termSession{}, chats: map[string]func(){}}
+		c := &client{conn: conn, send: make(chan []byte, 64), sessions: map[string]*termSession{}, chats: map[string]func(){}, sends: make(chan func(), 32)}
 		// enqueue welcome + snapshot BEFORE the client is visible to Broadcast
 		c.send <- proto.Welcome(s.herdrVer, s.herdrProt)
 		c.send <- proto.PanesSnapshot(s.snapshot())
@@ -152,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 
 		ctx := r.Context()
 		go s.writeLoop(ctx, c)
+		go sendWorker(ctx, c)
 		s.readLoop(ctx, c)
 	})
 }
@@ -174,6 +180,27 @@ func (s *Server) writeLoop(ctx context.Context, c *client) {
 				return
 			}
 		}
+	}
+}
+
+// sendWorker runs queued send jobs in order until the connection ends.
+func sendWorker(ctx context.Context, c *client) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-c.sends:
+			job()
+		}
+	}
+}
+
+// enqueueSend hands job to the connection's send worker; it blocks only when
+// 32 sends are already queued.
+func (c *client) enqueueSend(ctx context.Context, job func()) {
+	select {
+	case c.sends <- job:
+	case <-ctx.Done():
 	}
 }
 
@@ -209,17 +236,23 @@ func (s *Server) readLoop(ctx context.Context, c *client) {
 			}
 			c.send <- proto.PaneRead(m.ReqID, m.PaneID, src, txt)
 		case "send_text":
-			if err := s.rpc.SendText(ctx, m.PaneID, m.Text); err != nil {
-				c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
-				continue
-			}
-			c.send <- proto.Ack(m.ReqID)
+			m := m
+			c.enqueueSend(ctx, func() {
+				if err := s.rpc.SendText(ctx, m.PaneID, m.Text); err != nil {
+					c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
+					return
+				}
+				c.send <- proto.Ack(m.ReqID)
+			})
 		case "send_keys":
-			if err := s.rpc.SendKeys(ctx, m.PaneID, m.Keys); err != nil {
-				c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
-				continue
-			}
-			c.send <- proto.Ack(m.ReqID)
+			m := m
+			c.enqueueSend(ctx, func() {
+				if err := s.rpc.SendKeys(ctx, m.PaneID, m.Keys); err != nil {
+					c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
+					return
+				}
+				c.send <- proto.Ack(m.ReqID)
+			})
 		case "term_open":
 			s.openTerm(ctx, c, m.ReqID, m.Target, m.Cols, m.Rows)
 		case "term_input":

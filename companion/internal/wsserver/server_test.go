@@ -1203,3 +1203,47 @@ func TestInitialSnapshotIncludesLimitsWhenKnown(t *testing.T) {
 		t.Fatalf("limits frame: %+v", l)
 	}
 }
+
+// slowSendRPC blocks SendText until released.
+type slowSendRPC struct {
+	*stubRPC
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *slowSendRPC) SendText(ctx context.Context, _, _ string) error {
+	s.started <- struct{}{}
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func TestSendTextDoesNotBlockReadLoop(t *testing.T) {
+	rpc := &slowSendRPC{stubRPC: &stubRPC{}, started: make(chan struct{}, 1), release: make(chan struct{})}
+	s := NewServer(AllowAll{}, rpc)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(websocket.StatusNormalClosure, "")
+
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"send_text","reqId":"s1","paneId":"t1","text":"hi"}`))
+	select {
+	case <-rpc.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SendText never started")
+	}
+	// The read loop must still serve other frames while the send is held.
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"ping"}`))
+	readUntil(t, ctx, c, "pong")
+	close(rpc.release)
+	ack := readUntil(t, ctx, c, "ack")
+	if ack["reqId"] != "s1" {
+		t.Fatalf("ack = %v", ack)
+	}
+}
