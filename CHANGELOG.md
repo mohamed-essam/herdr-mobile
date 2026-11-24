@@ -8,10 +8,13 @@ All notable changes to this project are documented here. The format is based on
 
 - Changed: the companion now talks to herdr-core (`herdr-core`, 0.1.22 or newer) and herdr-app
   (`herdr-app`, 0.1.17 or newer) instead of the old herdr server. The phone protocol is unchanged. Terminals
-  open read-only (`herdr-core attach --observe`) and switch to a writer on the first keystroke. Typing in the phone's terminal view resizes the desktop terminal to the phone's size, and it stays that size until the desktop resizes it back; just viewing does not. New flags
+  open read-only (`herdr-core attach --observe`) and switch to a writer on the first keystroke. Typing in the
+  phone's terminal view resizes the desktop terminal to the phone's size while the phone is attached; closing the
+  view gives it back. Just viewing does not resize it. New flags
   `--herdr-app`, `--hc` and `--agents`; `--socket` now defaults to
-  `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Breaking: the old herdr socket is no longer supported, so use a
-  pre-change release if you still run it.
+  `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Breaking: the old herdr socket is no longer supported. To run
+  against it, build from commit `c14e74b`, the last commit that supports it
+  (`git checkout c14e74b && cd companion && go build ./cmd/herdr-mobiled`).
 - Fixed: a chat whose messages kept jumping around and whose context meter flickered. A Claude Code background
   job (`CLAUDE_CODE_SESSION_KIND=bg`, or the daemon's warm spare) started from a pane inherits its
   `HERDR_PANE_ID`, so its herdr-chat claimed the same pane and the companion swapped between the two sessions'

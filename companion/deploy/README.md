@@ -20,7 +20,9 @@ reads terminals through `herdr-core` (`--socket`, default
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`) and drives the window layout through
 `herdr-app` (`--herdr-app`, default `herdr-app` on `PATH`). Opening a terminal from the
 phone runs `herdr-core attach` (`--hc`, default `herdr-core` on `PATH`): it starts
-read-only (`--observe`) and switches to a writer on the first key you type. Typing in the phone's terminal view resizes the desktop terminal to the phone's size, and it stays that size until the desktop resizes it back; just viewing does not.
+read-only (`--observe`) and switches to a writer on the first key you type. Typing in
+the phone's terminal view resizes the desktop terminal to the phone's size while the
+phone is attached; closing the view gives it back. Just viewing does not resize it.
 `--agents` (default `claude,codex`) lists the agent names the phone offers.
 
 The unit puts `~/.local/bin` on `PATH`, because the systemd user manager's default
@@ -29,8 +31,12 @@ The unit puts `~/.local/bin` on `PATH`, because the systemd user manager's defau
 `Environment=PATH=` line, or pass `--hc` / `--herdr-app` with full paths. Otherwise
 opening a terminal from the phone fails with `executable file not found in $PATH`.
 
-The old herdr server (`herdr.sock`) is no longer supported by this build; use a release
-from before this change if you still run it.
+The old herdr server (`herdr.sock`) is no longer supported by this build. To run
+against it, build from commit `c14e74b`, the last commit that supports it:
+
+```bash
+git checkout c14e74b && cd companion && go build ./cmd/herdr-mobiled
+```
 
 Verify from a laptop on the tailnet:
 
