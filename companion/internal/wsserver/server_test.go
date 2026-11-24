@@ -377,6 +377,47 @@ func TestTermInputSwapsToWriter(t *testing.T) {
 	}
 }
 
+func TestTermReplyWhileObservingDoesNotSwap(t *testing.T) {
+	s := NewServer(AllowAll{}, &stubRPC{})
+	var mu sync.Mutex
+	var calls []argvCall
+	s.SetAttachArgv(func(target string, observe bool) []string {
+		mu.Lock()
+		calls = append(calls, argvCall{target, observe})
+		mu.Unlock()
+		if observe {
+			return []string{"sh", "-c", "sleep 30"}
+		}
+		return []string{"cat"}
+	})
+	ctx, c := dialTerm(t, s)
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_open","reqId":"r1","target":"t7","cols":80,"rows":24}`))
+	id := readUntil(t, ctx, c, "term_opened")["termId"].(string)
+	// The phone's emulator answering a DA1 query is not the person typing.
+	da1 := base64.StdEncoding.EncodeToString([]byte("\x1b[?64;1;2;6;9;15;18;21;22c"))
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_input","termId":"`+id+`","data":"`+da1+`"}`))
+	// No read here: a timed-out websocket Read closes the connection.
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	if len(calls) != 1 || calls[0] != (argvCall{"t7", true}) {
+		mu.Unlock()
+		t.Fatalf("a reply must not spawn a writer, calls: %+v", calls)
+	}
+	mu.Unlock()
+	// A real key swaps as before.
+	in := base64.StdEncoding.EncodeToString([]byte("x"))
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_input","termId":"`+id+`","data":"`+in+`"}`))
+	data := readUntil(t, ctx, c, "term_data")
+	if dec, _ := base64.StdEncoding.DecodeString(data["data"].(string)); string(dec) != "x" {
+		t.Fatalf("writer got %q, want only the key (the reply was dropped)", dec)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 || calls[1] != (argvCall{"t7", false}) {
+		t.Fatalf("calls: %+v", calls)
+	}
+}
+
 func TestTermCloseNoEOF(t *testing.T) {
 	for _, writer := range []bool{false, true} {
 		dir := t.TempDir()

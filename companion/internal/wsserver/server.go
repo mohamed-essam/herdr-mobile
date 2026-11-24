@@ -505,6 +505,12 @@ func (s *Server) termWrite(ctx context.Context, c *client, termID string, ts *te
 		return
 	}
 	if !ts.writer {
+		// The phone's emulator answers queries (DA, CPR, OSC colours...) and
+		// reports focus/mouse on its own; that must not take the writer seat
+		// and resize the desktop terminal. Nothing reads an observer's input.
+		if isTerminalReply(data) {
+			return
+		}
 		old := ts.sess
 		gen := ts.gen
 		sess, ngen, err := s.startAttach(ctx, c, termID, ts, false)
