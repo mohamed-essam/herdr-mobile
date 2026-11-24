@@ -12,9 +12,9 @@ import (
 	"strings"
 )
 
-// The fake's attach program, run by term_open in place of `herdr terminal attach`
-// (herdr may be installed where the e2e flows run, and --takeover would seize a
-// real pane). It is this binary again, as `fake-companion -attach <target>
+// The fake's attach program, run by term_open in place of `herdr-core attach`
+// (herdr-core may be installed where the e2e flows run, and a real attach would
+// touch a real terminal). It is this binary again, as `fake-companion -attach <target>
 // -control <control URL>`: it prints a banner, reports each read of what the
 // app typed to POST /attach/input, and exits with the code POST /term-exit
 // hands to GET /attach/wait.

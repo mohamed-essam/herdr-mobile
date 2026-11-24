@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format is based on
 
 - Changed: the companion now talks to herdr-core (`herdr-core`, 0.1.22 or newer) and herdr-app
   (`herdr-app`, 0.1.17 or newer) instead of the old herdr server. The phone protocol is unchanged. Terminals
-  open read-only (`herdr-core attach --observe`) and switch to a writer on the first keystroke. New flags
+  open read-only (`herdr-core attach --observe`) and switch to a writer on the first keystroke. Typing in the phone's terminal view resizes the desktop terminal to the phone's size, and it stays that size until the desktop resizes it back; just viewing does not. New flags
   `--herdr-app`, `--hc` and `--agents`; `--socket` now defaults to
   `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Breaking: the old herdr socket is no longer supported, so use a
   pre-change release if you still run it.

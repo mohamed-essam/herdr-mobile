@@ -83,7 +83,7 @@ Requirements: `herdr-app` 0.1.17 or newer and `herdr-core` 0.1.22 or newer, both
 `PATH` (or pass `--herdr-app` / `--hc`). `--socket` is the herdr-core socket (default
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`), and `--agents` (default `claude,codex`)
 lists the agent names to offer. The phone's terminal view attaches read-only first and
-becomes a writer when you type. The old herdr server is no longer supported; use a
+becomes a writer when you type. Typing in the phone's terminal view resizes the desktop terminal to the phone's size, and it stays that size until the desktop resizes it back; just viewing does not. The old herdr server is no longer supported; use a
 release from before this change for it.
 
 To run it as a user service, see [`companion/deploy/`](companion/deploy/).

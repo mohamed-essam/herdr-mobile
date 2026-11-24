@@ -20,7 +20,7 @@ reads terminals through `herdr-core` (`--socket`, default
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`) and drives the window layout through
 `herdr-app` (`--herdr-app`, default `herdr-app` on `PATH`). Opening a terminal from the
 phone runs `herdr-core attach` (`--hc`, default `herdr-core` on `PATH`): it starts
-read-only (`--observe`) and switches to a writer on the first key you type.
+read-only (`--observe`) and switches to a writer on the first key you type. Typing in the phone's terminal view resizes the desktop terminal to the phone's size, and it stays that size until the desktop resizes it back; just viewing does not.
 `--agents` (default `claude,codex`) lists the agent names the phone offers.
 
 The unit puts `~/.local/bin` on `PATH`, because the systemd user manager's default

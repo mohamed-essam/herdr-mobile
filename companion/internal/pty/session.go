@@ -1,13 +1,15 @@
 // Package pty runs a subprocess on a pseudo-terminal and streams its bytes.
-// Used to bridge `herdr terminal attach <pane>` to the app over the WebSocket.
+// Used to bridge `herdr-core attach <terminal>` to the app over the WebSocket.
 package pty
 
 import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 
 	creackpty "github.com/creack/pty"
+	"golang.org/x/term"
 )
 
 type Session struct {
@@ -23,8 +25,27 @@ type Session struct {
 func Start(argv []string, cols, rows uint16, onData func([]byte), onExit func(int)) (*Session, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	ptmx, err := creackpty.StartWithSize(cmd, &creackpty.Winsize{Rows: rows, Cols: cols})
+	// The slave is made raw before the child execs. A child such as
+	// `herdr-core attach` only sets raw mode itself a moment after starting;
+	// input written before that would otherwise be line-edited by the cooked
+	// line discipline (echoed back, ^C turned into SIGINT, CR into NL).
+	ptmx, tty, err := creackpty.Open()
 	if err != nil {
+		return nil, err
+	}
+	defer tty.Close()
+	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+		ptmx.Close()
+		return nil, err
+	}
+	if err := creackpty.Setsize(ptmx, &creackpty.Winsize{Rows: rows, Cols: cols}); err != nil {
+		ptmx.Close()
+		return nil, err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := cmd.Start(); err != nil {
+		ptmx.Close()
 		return nil, err
 	}
 	s := &Session{cmd: cmd, ptmx: ptmx}
@@ -65,7 +86,7 @@ func (s *Session) Resize(cols, rows uint16) error {
 	return creackpty.Setsize(s.ptmx, &creackpty.Winsize{Rows: rows, Cols: cols})
 }
 
-// Close kills the process and closes the PTY. Killing the `herdr terminal attach`
+// Close kills the process and closes the PTY. Killing the `herdr-core attach`
 // client detaches without harming the pane.
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {

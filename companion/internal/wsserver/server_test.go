@@ -300,7 +300,7 @@ func TestDefaultAttachArgvUsesHC(t *testing.T) {
 		observe bool
 		want    []string
 	}{
-		{false, []string{"herdr-core", "attach", "--history", "1000", "t7"}},
+		{false, []string{"herdr-core", "attach", "t7"}},
 		{true, []string{"herdr-core", "attach", "--history", "1000", "t7", "--observe"}},
 	} {
 		got := s.attachArgv("t7", tc.observe)

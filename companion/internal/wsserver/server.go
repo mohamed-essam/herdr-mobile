@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"encoding/base64"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -120,8 +121,8 @@ func (s *Server) SetHerdrInfo(ver string, prot int)                { s.herdrVer,
 func (s *Server) SetPoke(fn func())                                { s.poke = fn }
 func (s *Server) SetChat(h ChatHub)                                { s.chat = h }
 
-// HCAttachArgv builds the argv for `<hc> attach --history 1000 <target>`, plus
-// `--observe` for a read-only attach. The target is a fixed-position argument
+// HCAttachArgv builds the argv for `<hc> attach --history 1000 <target> --observe`
+// (read-only, with scrollback) or, for the writer, `<hc> attach <target>`. The target is a fixed-position argument
 // and openTerm rejects flag-like targets.
 func HCAttachArgv(hc string) func(target string, observe bool) []string {
 	return hcAttachArgv(hc)
@@ -129,11 +130,12 @@ func HCAttachArgv(hc string) func(target string, observe bool) []string {
 
 func hcAttachArgv(hc string) func(string, bool) []string {
 	return func(target string, observe bool) []string {
-		argv := []string{hc, "attach", "--history", "1000", target}
 		if observe {
-			argv = append(argv, "--observe")
+			return []string{hc, "attach", "--history", "1000", target, "--observe"}
 		}
-		return argv
+		// No --history: the observer already replayed the scrollback into the
+		// phone's emulator, and a second replay would duplicate it.
+		return []string{hc, "attach", target}
 	}
 }
 
@@ -507,6 +509,11 @@ func (s *Server) termWrite(ctx context.Context, c *client, termID string, ts *te
 		gen := ts.gen
 		sess, ngen, err := s.startAttach(ctx, c, termID, ts, false)
 		if err != nil {
+			log.Printf("wsserver: writer attach for %s failed: %v", ts.target, err)
+			// Exactly one term_exit: the observer's own exit is suppressed.
+			gen.swapped.Store(true)
+			ts.closing.Store(true)
+			_ = old.Close()
 			go func() {
 				c.closeTerm(termID)
 				sendBlocking(ctx, c, proto.TermExit(termID, -1, "error"))
@@ -782,7 +789,7 @@ func (c *client) closePaneThreads(paneID string) {
 }
 
 func (s *Server) openTerm(ctx context.Context, c *client, reqID, target string, cols, rows int) {
-	// target flows unauthenticated-WS-client -> argv for `herdr terminal attach`;
+	// target flows unauthenticated-WS-client -> argv for `herdr-core attach`;
 	// reject anything that could be smuggled in as a flag rather than a pane/agent id.
 	if target == "" || strings.HasPrefix(target, "-") {
 		c.send <- proto.TermError(reqID, "", "invalid target")
