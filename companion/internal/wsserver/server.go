@@ -239,19 +239,19 @@ func (s *Server) readLoop(ctx context.Context, c *client) {
 			m := m
 			c.enqueueSend(ctx, func() {
 				if err := s.rpc.SendText(ctx, m.PaneID, m.Text); err != nil {
-					c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
+					sendBlocking(ctx, c, proto.ErrorFrame(m.ReqID, "send_failed", err.Error()))
 					return
 				}
-				c.send <- proto.Ack(m.ReqID)
+				sendBlocking(ctx, c, proto.Ack(m.ReqID))
 			})
 		case "send_keys":
 			m := m
 			c.enqueueSend(ctx, func() {
 				if err := s.rpc.SendKeys(ctx, m.PaneID, m.Keys); err != nil {
-					c.send <- proto.ErrorFrame(m.ReqID, "send_failed", err.Error())
+					sendBlocking(ctx, c, proto.ErrorFrame(m.ReqID, "send_failed", err.Error()))
 					return
 				}
-				c.send <- proto.Ack(m.ReqID)
+				sendBlocking(ctx, c, proto.Ack(m.ReqID))
 			})
 		case "term_open":
 			s.openTerm(ctx, c, m.ReqID, m.Target, m.Cols, m.Rows)

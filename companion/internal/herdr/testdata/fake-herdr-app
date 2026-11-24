@@ -15,6 +15,10 @@ ls)
 JSON
   ;;
 do)
+  if [ "$mode" = closed ]; then
+    echo "window not open" >&2
+    exit 1
+  fi
   if [ "$mode" = error ]; then
     echo '{"error":"no such space"}'
     exit 1

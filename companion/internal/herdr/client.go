@@ -20,6 +20,7 @@ const (
 // herdr-core (hc), structure and names from the herdr-app window.
 type Client struct {
 	hc     *HC
+	hcCall func(ctx context.Context, method string, params any) (json.RawMessage, error) // test seam; defaults to hc.Call
 	app    *App
 	agents []string
 
@@ -32,8 +33,10 @@ type Client struct {
 }
 
 func New(socketPath, appBin string, agents []string) *Client {
+	hc := NewHC(socketPath)
 	return &Client{
-		hc:     NewHC(socketPath),
+		hc:     hc,
+		hcCall: hc.Call,
 		app:    NewApp(appBin),
 		agents: append([]string(nil), agents...),
 		status: map[string]string{},
@@ -205,8 +208,14 @@ func (c *Client) do(ctx context.Context, cmd string, args map[string]any) (DoRes
 	res, err := c.app.Do(ctx, cmd, args)
 	if err == nil {
 		c.invalidate()
+		return res, nil
 	}
-	return res, err
+	// The cached "window open" may be stale; if the window is gone, say so
+	// instead of surfacing Do's generic failure.
+	if lsErr := c.refreshLayout(ctx); lsErr != nil {
+		return DoResult{}, ErrWindowNotOpen
+	}
+	return DoResult{}, err
 }
 
 func (c *Client) doErr(ctx context.Context, cmd string, args map[string]any) error {
@@ -220,7 +229,7 @@ func (c *Client) sendCtx(ctx context.Context) (context.Context, context.CancelFu
 }
 
 func (c *Client) ReadPane(ctx context.Context, paneID, _ string, lines int) (string, error) {
-	raw, err := c.hc.Call(ctx, "terminal.read", map[string]any{"terminal": paneID, "lines": lines})
+	raw, err := c.hcCall(ctx, "terminal.read", map[string]any{"terminal": paneID, "lines": lines})
 	if err != nil {
 		return "", err
 	}
@@ -239,7 +248,7 @@ func (c *Client) SendText(ctx context.Context, paneID, text string) error {
 	c.mu.Unlock()
 	ctx, cancel := c.sendCtx(ctx)
 	defer cancel()
-	_, err := c.hc.Call(ctx, "terminal.send", map[string]any{"terminal": paneID, "text": text, "force": force})
+	_, err := c.hcCall(ctx, "terminal.send", map[string]any{"terminal": paneID, "text": text, "force": force})
 	return err
 }
 
@@ -267,7 +276,7 @@ func translateKeys(keys string) []string {
 func (c *Client) SendKeys(ctx context.Context, paneID, keys string) error {
 	ctx, cancel := c.sendCtx(ctx)
 	defer cancel()
-	_, err := c.hc.Call(ctx, "terminal.keys", map[string]any{"terminal": paneID, "keys": translateKeys(keys)})
+	_, err := c.hcCall(ctx, "terminal.keys", map[string]any{"terminal": paneID, "keys": translateKeys(keys)})
 	return err
 }
 

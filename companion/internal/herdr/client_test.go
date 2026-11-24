@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -68,11 +69,36 @@ func TestSendTextForceOnlyWhenBlocked(t *testing.T) {
 
 func TestSendTextTimeoutBudget(t *testing.T) {
 	c := New("/nonexistent", "x", nil)
-	ctx, cancel := c.sendCtx(context.Background())
-	defer cancel()
-	dl, ok := ctx.Deadline()
-	if !ok || time.Until(dl) < 75*time.Second {
-		t.Fatalf("deadline = %v ok=%v", time.Until(dl), ok)
+	var got time.Duration
+	c.hcCall = func(ctx context.Context, method string, _ any) (json.RawMessage, error) {
+		dl, ok := ctx.Deadline()
+		if !ok {
+			t.Errorf("%s: no deadline", method)
+		}
+		got = time.Until(dl)
+		return json.RawMessage(`{}`), nil
+	}
+	for name, call := range map[string]func() error{
+		"send": func() error { return c.SendText(context.Background(), "t1", "x") },
+		"keys": func() error { return c.SendKeys(context.Background(), "t1", "esc") },
+	} {
+		got = 0
+		if err := call(); err != nil {
+			t.Fatal(err)
+		}
+		if got < 75*time.Second {
+			t.Fatalf("%s: deadline reaching hc = %v, want >= 75s", name, got)
+		}
+	}
+}
+
+func TestStaleWindowOpenBecomesNotOpen(t *testing.T) {
+	c, _, _ := newTestClient(t, "ok")
+	c.primeSnapshot(t) // cached layout, window believed open
+	t.Setenv("FAKE_APP_MODE", "closed")
+	err := c.CloseWorkspace(context.Background(), "sp1")
+	if !errors.Is(err, ErrWindowNotOpen) {
+		t.Fatalf("err = %v", err)
 	}
 }
 
