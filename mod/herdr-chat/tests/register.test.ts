@@ -40,7 +40,7 @@ const RESYNC = ['hello', 'snapshot_begin', 'snapshot_chunk', 'snapshot_end']
 function world(on: On, opts: { pane?: string; down?: () => boolean; nosock?: boolean; xdg?: string; env?: Record<string, string>; threads?: boolean; usage?: unknown; commands?: { name: string; description: string; source: string }[] } = {}) {
   if (opts.xdg) mock.env(on, { HERDR_PANE_ID: 'w1:p1', XDG_RUNTIME_DIR: opts.xdg })
   else if (opts.nosock) mock.env(on, { HERDR_PANE_ID: 'w1:p1' })
-  else mock.env(on, opts.pane === undefined ? { HERDR_PANE_ID: 'w1:p1', HERDR_MOBILE_CHAT_SOCK: '/s/chat.sock', ...opts.env } : opts.pane ? { HERDR_PANE_ID: opts.pane, HERDR_MOBILE_CHAT_SOCK: '/s/chat.sock' } : {})
+  else mock.env(on, opts.pane === undefined ? { HERDR_PANE_ID: 'w1:p1', HERDR_MOBILE_CHAT_SOCK: '/s/chat.sock', ...opts.env } : opts.pane ? { HERDR_PANE_ID: opts.pane, HERDR_MOBILE_CHAT_SOCK: '/s/chat.sock' } : { ...opts.env })
   const clock = mock.clock(on)
   const syncs: Sync[] = []
   const sizes: number[] = []
@@ -332,6 +332,27 @@ describe('herdr-chat', () => {
       { type: 'user_text', uuid: 'snap-0', text: 'earlier question' },
       { type: 'assistant_text', uuid: 'snap-1#0', text: 'earlier answer' },
     ])
+  })
+
+  test('HC_TERMINAL_ID alone names the pane', async ($, on) => {
+    const w = world(on, { pane: '', env: { HC_TERMINAL_ID: 't13', HERDR_MOBILE_CHAT_SOCK: '/s/chat.sock' } })
+    await start($)
+    await w.clock.advance(3000)
+    expect(w.syncs[0]?.paneId).toBe('t13')
+  })
+
+  test('HC_TERMINAL_ID wins over HERDR_PANE_ID', async ($, on) => {
+    const w = world(on, { env: { HC_TERMINAL_ID: 't13' } })
+    await start($)
+    await w.clock.advance(3000)
+    expect(w.syncs[0]?.paneId).toBe('t13')
+  })
+
+  test('HERDR_PANE_ID alone still names the pane', async ($, on) => {
+    const w = world(on)
+    await start($)
+    await w.clock.advance(3000)
+    expect(w.syncs[0]?.paneId).toBe('w1:p1')
   })
 
   test('does nothing without HERDR_PANE_ID', async ($, on) => {

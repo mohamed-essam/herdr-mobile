@@ -54,9 +54,9 @@ def _start(ctx: Any, pane_id: str, path: str) -> Hooks:
 
 
 def register(ctx: Any) -> None:
-    pane_id = os.environ.get("HERDR_PANE_ID") or ""
+    pane_id = os.environ.get("HC_TERMINAL_ID") or os.environ.get("HERDR_PANE_ID") or ""
     if not pane_id:
-        logger.debug("herdr-hermes: not in a herdr pane (HERDR_PANE_ID unset); chat off")
+        logger.debug("herdr-hermes: not in a herdr pane (HC_TERMINAL_ID and HERDR_PANE_ID unset); chat off")
         return
     path = socket_client.socket_path(os.environ)
     if path is None:

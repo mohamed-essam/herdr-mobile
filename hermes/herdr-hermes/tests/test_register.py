@@ -95,6 +95,7 @@ def fresh(monkeypatch, tmp_path):
     sock_dir = tmp_path / "sock"
     sock_dir.mkdir(mode=0o700)
     monkeypatch.setenv("HERDR_MOBILE_CHAT_SOCK", str(sock_dir / "chat.sock"))
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
     yield
     sys.modules.pop(herdr_hermes._RUNTIME_MODULE, None)
@@ -128,6 +129,24 @@ def test_inert_without_pane(monkeypatch, pane):
     assert herdr_hermes.register(ctx) is None
     assert ctx.hooks == {}
     assert FakeLoop.instances == [] and FakeInjector.instances == []
+
+
+def test_pane_from_hc_terminal_id_alone(monkeypatch):
+    monkeypatch.delenv("HERDR_PANE_ID")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t13")
+    _, loop, _ = active()
+    assert loop.kw["pane_id"] == "t13"
+
+
+def test_hc_terminal_id_wins_over_herdr_pane_id(monkeypatch):
+    monkeypatch.setenv("HC_TERMINAL_ID", "t13")
+    _, loop, _ = active()
+    assert loop.kw["pane_id"] == "t13"
+
+
+def test_herdr_pane_id_alone_still_works():
+    _, loop, _ = active()
+    assert loop.kw["pane_id"] == "w1:p1"
 
 
 def test_inert_without_socket(monkeypatch):

@@ -861,14 +861,14 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    // Headless children (claude -p, SDK) inherit HERDR_PANE_ID; only the
+    // Headless children (claude -p, SDK) inherit HC_TERMINAL_ID / HERDR_PANE_ID (hc terminals set the former, the old herdr the latter); only the
     // interactive session owns the pane's chat and outbox.
     if (e.isInteractive !== true) return r
     // So do background jobs (and the daemon's warm spares), which run in a pty
     // of their own: a second session claiming the pane makes the companion
     // swap between the two histories every tick.
     if ((await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg') return r
-    s.paneId = await $.env.get('HERDR_PANE_ID')
+    s.paneId = (await $.env.get('HC_TERMINAL_ID')) || (await $.env.get('HERDR_PANE_ID'))
     if (!s.paneId) return r
     s.cwd = e.cwd
     s.socketPath = await resolveSocket($)
