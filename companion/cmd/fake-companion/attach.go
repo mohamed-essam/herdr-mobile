@@ -28,8 +28,12 @@ func attachArgs(args []string) (target, control string, ok bool) {
 }
 
 // attachArgv records the app's term_open and runs the attach program for target.
-func (f *fake) attachArgv(target string) []string {
-	f.rec.record("TermOpen", target)
+// The writer attach the daemon starts on first input is the same program and is
+// not recorded again: the app only ever sent one term_open.
+func (f *fake) attachArgv(target string, observe bool) []string {
+	if observe {
+		f.rec.record("TermOpen", target)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return []string{f.exe, "-attach", target, "-control", f.control}

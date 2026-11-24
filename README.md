@@ -79,6 +79,13 @@ go build -o ~/.local/bin/herdr-mobiled ./cmd/herdr-mobiled
 herdr-mobiled --listen "$(tailscale ip -4):8787"
 ```
 
+Requirements: `herdr-app` 0.1.17 or newer and `herdr-core` 0.1.22 or newer, both on
+`PATH` (or pass `--herdr-app` / `--hc`). `--socket` is the herdr-core socket (default
+`$XDG_RUNTIME_DIR/herdr-core/default.sock`), and `--agents` (default `claude,codex`)
+lists the agent names to offer. The phone's terminal view attaches read-only first and
+becomes a writer when you type. The old herdr server is no longer supported; use a
+release from before this change for it.
+
 To run it as a user service, see [`companion/deploy/`](companion/deploy/).
 
 ### Chat view for Claude Code panes (optional)

@@ -60,7 +60,7 @@ type Server struct {
 	chat           ChatHub
 
 	termSeq    atomic.Uint64
-	attachArgv func(target string) []string
+	attachArgv func(target string, observe bool) []string
 
 	mu      sync.Mutex
 	clients map[*client]struct{}
@@ -83,24 +83,31 @@ type client struct {
 // explicit term_close-induced exit apart from the process ending on its own.
 // closing is set from closeTerm/closeAll, which may run on a different
 // goroutine than the session's read loop that calls onExit, hence atomic.Bool.
+//
+// A session starts as an observe attach and swaps to a writer attach on its
+// first input (herdr-core's observer is read-only; a writer takes the
+// terminal's size and draft state). mu guards sess, writer, cols and rows.
 type termSession struct {
+	mu      sync.Mutex
 	sess    *pty.Session
+	writer  bool
+	target  string
+	cols    uint16
+	rows    uint16
+	gen     *ptyGen
 	closing atomic.Bool
 }
+
+// ptyGen marks one attach process of a session; swapped means its exit was
+// caused by the observer-to-writer swap and must not reach the phone.
+type ptyGen struct{ swapped atomic.Bool }
 
 func NewServer(auth Authorizer, rpc HerdrRPC) *Server {
 	srv := &Server{auth: auth, rpc: rpc, clients: map[*client]struct{}{},
 		snapshot: func() []state.Pane { return nil }, onPush: func(string) {},
 		wsSnapshot: func() []state.Workspace { return nil }, tabSnapshot: func() []state.Tab { return nil }, limitsSnapshot: func() []byte { return nil },
 		herdrVer: "unknown", herdrProt: 0, poke: func() {}}
-	// --takeover: the phone seizes the pane's attachment even if a client (e.g. the
-	// desktop herdr TUI or a stale attach) already holds it. --takeover is a fixed
-	// literal we control, not client input, so it can't be a flag-injection vector.
-	// `terminal attach` streams ANY pane's PTY by terminal_id (agent or shell),
-	// unlike `agent attach` which only resolves agent panes.
-	srv.attachArgv = func(target string) []string {
-		return []string{"herdr", "terminal", "attach", target, "--takeover"}
-	}
+	srv.attachArgv = hcAttachArgv("herdr-core")
 	return srv
 }
 
@@ -113,10 +120,28 @@ func (s *Server) SetHerdrInfo(ver string, prot int)                { s.herdrVer,
 func (s *Server) SetPoke(fn func())                                { s.poke = fn }
 func (s *Server) SetChat(h ChatHub)                                { s.chat = h }
 
+// HCAttachArgv builds the argv for `<hc> attach --history 1000 <target>`, plus
+// `--observe` for a read-only attach. The target is a fixed-position argument
+// and openTerm rejects flag-like targets.
+func HCAttachArgv(hc string) func(target string, observe bool) []string {
+	return hcAttachArgv(hc)
+}
+
+func hcAttachArgv(hc string) func(string, bool) []string {
+	return func(target string, observe bool) []string {
+		argv := []string{hc, "attach", "--history", "1000", target}
+		if observe {
+			argv = append(argv, "--observe")
+		}
+		return argv
+	}
+}
+
 // SetAttachArgv replaces the program term_open runs for a target (default:
-// `herdr terminal attach <target> --takeover`). The e2e fake companion uses it
-// so a test never takes over a real herdr pane.
-func (s *Server) SetAttachArgv(fn func(target string) []string) { s.attachArgv = fn }
+// `herdr-core attach`). A session starts as an observe attach and swaps to a
+// writer attach on its first input. The e2e fake companion uses it so a test
+// never attaches a real terminal.
+func (s *Server) SetAttachArgv(fn func(target string, observe bool) []string) { s.attachArgv = fn }
 
 func (s *Server) Broadcast(frame []byte) {
 	s.mu.Lock()
@@ -256,14 +281,14 @@ func (s *Server) readLoop(ctx context.Context, c *client) {
 		case "term_open":
 			s.openTerm(ctx, c, m.ReqID, m.Target, m.Cols, m.Rows)
 		case "term_input":
-			if sess := c.get(m.TermID); sess != nil {
+			if ts := c.get(m.TermID); ts != nil {
 				if data, err := base64.StdEncoding.DecodeString(m.Data); err == nil {
-					_ = sess.Write(data)
+					s.termWrite(ctx, c, m.TermID, ts, data)
 				}
 			}
 		case "term_resize":
-			if sess := c.get(m.TermID); sess != nil {
-				_ = sess.Resize(uint16(m.Cols), uint16(m.Rows))
+			if ts := c.get(m.TermID); ts != nil {
+				ts.resize(uint16(m.Cols), uint16(m.Rows))
 			}
 		case "term_close":
 			c.closeTerm(m.TermID)
@@ -463,13 +488,70 @@ func sendBlocking(ctx context.Context, c *client, frame []byte) {
 
 const maxTerms = 8
 
-func (c *client) get(id string) *pty.Session {
+func (c *client) get(id string) *termSession {
 	c.smu.Lock()
 	defer c.smu.Unlock()
-	if ts := c.sessions[id]; ts != nil {
-		return ts.sess
+	return c.sessions[id]
+}
+
+// write sends input to the session, swapping an observe attach for a writer
+// attach first. Closing the observer is a kill/PTY close, never EOF.
+func (s *Server) termWrite(ctx context.Context, c *client, termID string, ts *termSession, data []byte) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.sess == nil || ts.closing.Load() {
+		return
 	}
-	return nil
+	if !ts.writer {
+		old := ts.sess
+		gen := ts.gen
+		sess, ngen, err := s.startAttach(ctx, c, termID, ts, false)
+		if err != nil {
+			go func() {
+				c.closeTerm(termID)
+				sendBlocking(ctx, c, proto.TermExit(termID, -1, "error"))
+			}()
+			return
+		}
+		gen.swapped.Store(true)
+		_ = old.Close()
+		ts.sess, ts.gen, ts.writer = sess, ngen, true
+	}
+	_ = ts.sess.Write(data)
+}
+
+func (ts *termSession) resize(cols, rows uint16) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.cols, ts.rows = cols, rows
+	if ts.sess != nil {
+		_ = ts.sess.Resize(cols, rows)
+	}
+}
+
+// startAttach spawns one attach process for the session at its current size.
+func (s *Server) startAttach(ctx context.Context, c *client, termID string, ts *termSession, observe bool) (*pty.Session, *ptyGen, error) {
+	gen := &ptyGen{}
+	sess, err := pty.Start(s.attachArgv(ts.target, observe), ts.cols, ts.rows,
+		func(b []byte) {
+			sendBlocking(ctx, c, proto.TermData(termID, base64.StdEncoding.EncodeToString(b)))
+		},
+		func(code int) {
+			if gen.swapped.Load() {
+				return
+			}
+			reason := "ended"
+			switch {
+			case ts.closing.Load():
+				reason = "closed"
+			case code != 0:
+				reason = "error"
+			}
+			c.closeTerm(termID)
+			sendBlocking(ctx, c, proto.TermExit(termID, code, reason))
+		},
+	)
+	return sess, gen, err
 }
 
 func (c *client) closeTerm(id string) {
@@ -482,7 +564,12 @@ func (c *client) closeTerm(id string) {
 		// still fire onExit -> term_exit; that's intentional, not a double-signal
 		// bug — an explicit term_close is expected to be followed by term_exit.
 		ts.closing.Store(true) // classify the induced exit as "closed"
-		_ = ts.sess.Close()
+		ts.mu.Lock()
+		sess := ts.sess
+		ts.mu.Unlock()
+		if sess != nil {
+			_ = sess.Close()
+		}
 	}
 }
 
@@ -495,7 +582,12 @@ func (c *client) closeAll() {
 	c.smu.Unlock()
 	for _, ts := range all {
 		ts.closing.Store(true)
-		_ = ts.sess.Close()
+		ts.mu.Lock()
+		sess := ts.sess
+		ts.mu.Unlock()
+		if sess != nil {
+			_ = sess.Close()
+		}
 	}
 	for _, cancel := range chats {
 		cancel()
@@ -711,29 +803,16 @@ func (s *Server) openTerm(ctx context.Context, c *client, reqID, target string, 
 	}
 	termID := "t" + strconv.FormatUint(s.termSeq.Add(1), 10)
 
-	ts := &termSession{}
+	ts := &termSession{target: target, cols: uint16(cols), rows: uint16(rows)}
 
-	sess, err := pty.Start(s.attachArgv(target), uint16(cols), uint16(rows),
-		func(b []byte) {
-			sendBlocking(ctx, c, proto.TermData(termID, base64.StdEncoding.EncodeToString(b)))
-		},
-		func(code int) {
-			reason := "ended"
-			switch {
-			case ts.closing.Load():
-				reason = "closed"
-			case code != 0:
-				reason = "error"
-			}
-			c.closeTerm(termID)
-			sendBlocking(ctx, c, proto.TermExit(termID, code, reason))
-		},
-	)
+	sess, gen, err := s.startAttach(ctx, c, termID, ts, true)
 	if err != nil {
 		c.send <- proto.TermError(reqID, "", err.Error())
 		return
 	}
-	ts.sess = sess
+	ts.mu.Lock()
+	ts.sess, ts.gen = sess, gen
+	ts.mu.Unlock()
 	c.smu.Lock()
 	c.sessions[termID] = ts
 	c.smu.Unlock()

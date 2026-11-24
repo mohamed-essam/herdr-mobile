@@ -82,6 +82,7 @@ func New(cfg Config) *Engine {
 	c := herdr.New(cfg.SocketPath, cfg.AppBin, cfg.Agents)
 	e := &Engine{cfg: cfg, src: c, store: state.NewStore(), helpers: map[string]bool{}}
 	e.srv = wsserver.NewServer(wsserver.AllowAll{}, c)
+	e.srv.SetAttachArgv(wsserver.HCAttachArgv(cfg.HCBin))
 	e.hub = chatbridge.NewHub(nil)
 	path := ""
 	if cfg.StateDir != "" {

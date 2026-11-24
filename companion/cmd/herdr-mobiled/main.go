@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -15,12 +16,25 @@ import (
 	"github.com/mohamed-essam/herdr-mobile/companion/internal/engine"
 )
 
+// defaultSocket is $XDG_RUNTIME_DIR/herdr-core/default.sock, else
+// /run/user/<uid>/herdr-core/default.sock.
 func defaultSocket() string {
-	if v := os.Getenv("HERDR_SOCKET_PATH"); v != "" {
-		return v
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		dir = fmt.Sprintf("/run/user/%d", os.Getuid())
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "herdr", "herdr.sock")
+	return filepath.Join(dir, "herdr-core", "default.sock")
+}
+
+// parseAgents splits a comma list, trimming blanks and dropping empties.
+func parseAgents(s string) []string {
+	out := []string{}
+	for _, a := range strings.Split(s, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // isNonLoopbackBind reports whether addr binds anything other than loopback,
@@ -54,7 +68,10 @@ func defaultStateDir() string {
 }
 
 func main() {
-	socket := flag.String("socket", defaultSocket(), "path to herdr.sock")
+	socket := flag.String("socket", defaultSocket(), "path to the herdr-core socket")
+	herdrApp := flag.String("herdr-app", "herdr-app", "herdr-app binary (window layout and structural commands)")
+	hc := flag.String("hc", "herdr-core", "herdr-core binary (terminal attach)")
+	agents := flag.String("agents", "claude,codex", "comma-separated agent names offered by the phone and matched against a terminal's foreground process")
 	// Default to loopback: v1 has NO API auth and the API can inject terminal
 	// input, so it must not be world-reachable out of the box. Bind it to your
 	// Tailscale IP explicitly (the systemd unit does this) to reach it from the
@@ -65,7 +82,7 @@ func main() {
 	stateDir := flag.String("state-dir", defaultStateDir(), "directory for state kept across restarts (the last rate-limit reading, the phone's push endpoint)")
 	flag.Parse()
 
-	e := engine.New(engine.Config{SocketPath: *socket, ListenAddr: *listen, PollInterval: *poll, ChatSocket: *chatSock, StateDir: *stateDir})
+	e := engine.New(engine.Config{SocketPath: *socket, AppBin: *herdrApp, HCBin: *hc, Agents: parseAgents(*agents), ListenAddr: *listen, PollInterval: *poll, ChatSocket: *chatSock, StateDir: *stateDir})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

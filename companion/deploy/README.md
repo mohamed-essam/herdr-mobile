@@ -15,11 +15,22 @@ systemctl --user enable --now herdr-mobiled
 systemctl --user status herdr-mobiled
 ```
 
-The unit puts `~/.local/bin` on `PATH`, because opening a pane's terminal runs
-`herdr terminal attach` and the systemd user manager's default `PATH` doesn't
-include it. If herdr is installed somewhere else (`command -v herdr`), add that
-directory to the unit's `Environment=PATH=` line. Otherwise opening a terminal from
-the phone fails with `exec: "herdr": executable file not found in $PATH`.
+Requirements: `herdr-app` 0.1.17 or newer and `herdr-core` 0.1.22 or newer. The daemon
+reads terminals through `herdr-core` (`--socket`, default
+`$XDG_RUNTIME_DIR/herdr-core/default.sock`) and drives the window layout through
+`herdr-app` (`--herdr-app`, default `herdr-app` on `PATH`). Opening a terminal from the
+phone runs `herdr-core attach` (`--hc`, default `herdr-core` on `PATH`): it starts
+read-only (`--observe`) and switches to a writer on the first key you type.
+`--agents` (default `claude,codex`) lists the agent names the phone offers.
+
+The unit puts `~/.local/bin` on `PATH`, because the systemd user manager's default
+`PATH` doesn't include it. If the binaries are installed somewhere else
+(`command -v herdr-core herdr-app`), add that directory to the unit's
+`Environment=PATH=` line, or pass `--hc` / `--herdr-app` with full paths. Otherwise
+opening a terminal from the phone fails with `executable file not found in $PATH`.
+
+The old herdr server (`herdr.sock`) is no longer supported by this build; use a release
+from before this change if you still run it.
 
 Verify from a laptop on the tailnet:
 

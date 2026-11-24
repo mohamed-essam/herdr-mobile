@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## Unreleased
 
+- Changed: the companion now talks to herdr-core (`herdr-core`, 0.1.22 or newer) and herdr-app
+  (`herdr-app`, 0.1.17 or newer) instead of the old herdr server. The phone protocol is unchanged. Terminals
+  open read-only (`herdr-core attach --observe`) and switch to a writer on the first keystroke. New flags
+  `--herdr-app`, `--hc` and `--agents`; `--socket` now defaults to
+  `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Breaking: the old herdr socket is no longer supported, so use a
+  pre-change release if you still run it.
 - Fixed: a chat whose messages kept jumping around and whose context meter flickered. A Claude Code background
   job (`CLAUDE_CODE_SESSION_KIND=bg`, or the daemon's warm spare) started from a pane inherits its
   `HERDR_PANE_ID`, so its herdr-chat claimed the same pane and the companion swapped between the two sessions'

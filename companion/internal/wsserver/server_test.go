@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -110,7 +112,7 @@ func readUntil(t *testing.T, ctx context.Context, c *websocket.Conn, want string
 func TestTermOpenEchoBridge(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
 	// Bridge to `cat` instead of herdr: echoes input straight back as term_data.
-	s.attachArgv = func(target string) []string { return []string{"cat"} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"cat"} }
 
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
@@ -141,7 +143,7 @@ func TestTermOpenEchoBridge(t *testing.T) {
 
 func TestTermExitOnProcessEnd(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
-	s.attachArgv = func(target string) []string { return []string{"sh", "-c", "exit 0"} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"sh", "-c", "exit 0"} }
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	ctx := context.Background()
@@ -154,7 +156,7 @@ func TestTermExitOnProcessEnd(t *testing.T) {
 
 func TestTermExitReasonEnded(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
-	s.attachArgv = func(target string) []string { return []string{"sh", "-c", "exit 0"} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"sh", "-c", "exit 0"} }
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	ctx := context.Background()
@@ -178,7 +180,7 @@ func TestTermExitReasonEnded(t *testing.T) {
 
 func TestTermExitReasonClosed(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
-	s.attachArgv = func(target string) []string { return []string{"sh", "-c", "sleep 30"} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"sh", "-c", "sleep 30"} }
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	ctx := context.Background()
@@ -225,7 +227,7 @@ func readNoneUntil(t *testing.T, ctx context.Context, c *websocket.Conn, unwante
 func TestTermOpenRejectsInvalidTarget(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
 	// Would blow up if a session were ever started with this target.
-	s.attachArgv = func(target string) []string { return []string{"herdr", "agent", "attach", target} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"herdr", "agent", "attach", target} }
 
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
@@ -249,7 +251,7 @@ func TestTermOpenRejectsInvalidTarget(t *testing.T) {
 func TestTermOpenMaxTermsCap(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
 	// Long-lived process so sessions stay open for the duration of the test.
-	s.attachArgv = func(target string) []string { return []string{"sh", "-c", "sleep 30"} }
+	s.attachArgv = func(target string, observe bool) []string { return []string{"sh", "-c", "sleep 30"} }
 
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
@@ -292,16 +294,119 @@ func TestTermOpenMaxTermsCap(t *testing.T) {
 	}
 }
 
-func TestDefaultAttachArgvUsesTerminalAttach(t *testing.T) {
+func TestDefaultAttachArgvUsesHC(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
-	got := s.attachArgv("term_abc")
-	want := []string{"herdr", "terminal", "attach", "term_abc", "--takeover"}
-	if len(got) != len(want) {
-		t.Fatalf("argv len: got %v want %v", got, want)
+	for _, tc := range []struct {
+		observe bool
+		want    []string
+	}{
+		{false, []string{"herdr-core", "attach", "--history", "1000", "t7"}},
+		{true, []string{"herdr-core", "attach", "--history", "1000", "t7", "--observe"}},
+	} {
+		got := s.attachArgv("t7", tc.observe)
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Fatalf("observe=%v: got %v want %v", tc.observe, got, tc.want)
+		}
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("argv[%d]: got %q want %q (full %v)", i, got[i], want[i], got)
+}
+
+type argvCall struct {
+	target  string
+	observe bool
+}
+
+func dialTerm(t *testing.T, s *Server) (context.Context, *websocket.Conn) {
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(websocket.StatusNormalClosure, "") })
+	return ctx, c
+}
+
+func TestAttachArgvUsesHC(t *testing.T) {
+	s := NewServer(AllowAll{}, &stubRPC{})
+	calls := make(chan argvCall, 4)
+	s.SetAttachArgv(func(target string, observe bool) []string {
+		calls <- argvCall{target, observe}
+		return []string{"sh", "-c", "sleep 30"}
+	})
+	ctx, c := dialTerm(t, s)
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_open","reqId":"r1","target":"t7","cols":80,"rows":24}`))
+	readUntil(t, ctx, c, "term_opened")
+	if got := <-calls; got != (argvCall{"t7", true}) {
+		t.Fatalf("term_open must start an observer, got %+v", got)
+	}
+}
+
+func TestTermInputSwapsToWriter(t *testing.T) {
+	s := NewServer(AllowAll{}, &stubRPC{})
+	var mu sync.Mutex
+	var calls []argvCall
+	s.SetAttachArgv(func(target string, observe bool) []string {
+		mu.Lock()
+		calls = append(calls, argvCall{target, observe})
+		mu.Unlock()
+		if observe {
+			return []string{"sh", "-c", "sleep 30"}
+		}
+		return []string{"cat"}
+	})
+	ctx, c := dialTerm(t, s)
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_open","reqId":"r1","target":"t7","cols":80,"rows":24}`))
+	opened := readUntil(t, ctx, c, "term_opened")
+	id := opened["termId"].(string)
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_resize","termId":"`+id+`","cols":100,"rows":30}`))
+	in := base64.StdEncoding.EncodeToString([]byte("hello\n"))
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_input","termId":"`+id+`","data":"`+in+`"}`))
+	data := readUntil(t, ctx, c, "term_data")
+	if dec, _ := base64.StdEncoding.DecodeString(data["data"].(string)); !strings.Contains(string(dec), "hello") {
+		t.Fatalf("writer output: %q", dec)
+	}
+	c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_input","termId":"`+id+`","data":"`+in+`"}`))
+	readUntil(t, ctx, c, "term_data")
+	// The observer's exit must not reach the phone.
+	readNoneUntil(t, ctx, c, "term_exit", 300*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 || calls[0] != (argvCall{"t7", true}) || calls[1] != (argvCall{"t7", false}) {
+		t.Fatalf("calls: %+v", calls)
+	}
+}
+
+func TestTermCloseNoEOF(t *testing.T) {
+	for _, writer := range []bool{false, true} {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "got")
+		s := NewServer(AllowAll{}, &stubRPC{})
+		s.SetAttachArgv(func(target string, observe bool) []string {
+			if observe && writer {
+				return []string{"sh", "-c", "sleep 30"}
+			}
+			return []string{"sh", "-c", "stty raw -echo; exec dd bs=1 of=" + out + " 2>/dev/null"}
+		})
+		ctx, c := dialTerm(t, s)
+		c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_open","reqId":"r1","target":"t7","cols":80,"rows":24}`))
+		id := readUntil(t, ctx, c, "term_opened")["termId"].(string)
+		time.Sleep(300 * time.Millisecond) // let stty take effect
+		if writer {
+			in := base64.StdEncoding.EncodeToString([]byte("a"))
+			c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_input","termId":"`+id+`","data":"`+in+`"}`))
+			time.Sleep(500 * time.Millisecond)
+		}
+		c.Write(ctx, websocket.MessageText, []byte(`{"t":"term_close","termId":"`+id+`"}`))
+		readUntil(t, ctx, c, "term_exit")
+		time.Sleep(200 * time.Millisecond)
+		got, _ := os.ReadFile(out)
+		want := ""
+		if writer {
+			want = "a"
+		}
+		if string(got) != want {
+			t.Fatalf("writer=%v: child received %q, want %q (no EOF)", writer, got, want)
 		}
 	}
 }
@@ -1165,7 +1270,10 @@ func TestChatHistoryEchoesAgentID(t *testing.T) {
 func TestSetAttachArgvReplacesTheAttachProgram(t *testing.T) {
 	s := NewServer(AllowAll{}, &stubRPC{})
 	gotTarget := make(chan string, 1)
-	s.SetAttachArgv(func(target string) []string { gotTarget <- target; return []string{"sh", "-c", "printf replaced"} })
+	s.SetAttachArgv(func(target string, observe bool) []string {
+		gotTarget <- target
+		return []string{"sh", "-c", "printf replaced"}
+	})
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 	ctx := context.Background()
