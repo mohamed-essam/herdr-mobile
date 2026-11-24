@@ -211,6 +211,9 @@ func (h *HC) watchOnce(ctx context.Context, poke func()) (bool, error) {
 	if err := rep.err(); err != nil {
 		return false, err
 	}
+	// Events between a drop and this resubscribe are lost; have the
+	// consumer re-poll once.
+	poke()
 	for {
 		if _, err := r.ReadBytes('\n'); err != nil {
 			return true, err

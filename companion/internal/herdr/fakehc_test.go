@@ -37,28 +37,9 @@ func newFakeHC(t *testing.T) *fakeHC {
 		errors:   map[string]string{},
 		subCalls: make(chan struct{}, 64),
 	}
-	ln, err := net.Listen("unix", f.sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.ln = ln
-	f.wg.Add(1)
-	go func() {
-		defer f.wg.Done()
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			f.wg.Add(1)
-			go func() {
-				defer f.wg.Done()
-				f.serve(c)
-			}()
-		}
-	}()
+	f.listen()
 	t.Cleanup(func() {
-		ln.Close()
+		f.stopListener()
 		f.dropSubscribers()
 		f.wg.Wait()
 		os.RemoveAll(dir)
@@ -147,4 +128,39 @@ func (f *fakeHC) dropSubscribers() {
 	for _, c := range subs {
 		c.Close()
 	}
+}
+
+func (f *fakeHC) listen() {
+	ln, err := net.Listen("unix", f.sock)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.ln = ln
+	f.mu.Unlock()
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			f.wg.Add(1)
+			go func() {
+				defer f.wg.Done()
+				f.serve(c)
+			}()
+		}
+	}()
+}
+
+// stopListener closes the listener and removes the socket file, like a
+// herdr-core restart; existing subscribers are left to dropSubscribers.
+func (f *fakeHC) stopListener() {
+	f.mu.Lock()
+	ln := f.ln
+	f.mu.Unlock()
+	ln.Close()
+	os.Remove(f.sock)
 }

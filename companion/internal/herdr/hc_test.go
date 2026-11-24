@@ -110,9 +110,10 @@ func TestWatchPokesOnEvent(t *testing.T) {
 	defer cancel()
 	ch := NewHC(f.sock).Watch(ctx)
 	waitSub(t, f, 2*time.Second)
+	waitPoke(t, ch, time.Second, "post-subscribe") // initial re-poll
 	select {
 	case <-ch:
-		t.Fatal("poke from the subscribe reply")
+		t.Fatal("unexpected extra poke")
 	case <-time.After(100 * time.Millisecond):
 	}
 	f.pushEvent()
@@ -134,5 +135,35 @@ func TestWatchReconnects(t *testing.T) {
 	}
 	cancel()
 	for range ch { // closes when ctx ends
+	}
+}
+
+func TestWatchSurvivesCoreRestart(t *testing.T) {
+	f := newFakeHC(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h := NewHC(f.sock)
+	h.backoffMin = 20 * time.Millisecond
+	h.backoffMax = 40 * time.Millisecond
+	ch := h.Watch(ctx)
+	waitSub(t, f, 2*time.Second)
+	waitPoke(t, ch, time.Second, "initial")
+
+	f.stopListener()
+	f.dropSubscribers()
+	waitPoke(t, ch, time.Second, "drop")
+	time.Sleep(150 * time.Millisecond) // several failed dials (ENOENT)
+	select {
+	case <-f.subCalls:
+		t.Fatal("subscribed while core was down")
+	default:
+	}
+
+	f.listen()
+	waitSub(t, f, 3*time.Second)
+	waitPoke(t, ch, time.Second, "post-resubscribe")
+	f.pushEvent()
+	waitPoke(t, ch, time.Second, "event after restart")
+	cancel()
+	for range ch {
 	}
 }
