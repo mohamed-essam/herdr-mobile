@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -31,11 +30,24 @@ type Config struct {
 	// StateDir holds what survives a restart (limits.json); empty keeps it
 	// in memory only.
 	StateDir string
+	// AppBin, HCBin and Agents configure the herdr-app wrapper, the
+	// herdr-core binary and the process names treated as agents.
+	AppBin string
+	HCBin  string
+	Agents []string
+}
+
+// source is what the engine needs from herdr; *herdr.Client satisfies it.
+type source interface {
+	Snapshot(ctx context.Context) (herdr.Snapshot, error)
+	ReadPane(ctx context.Context, paneID, source string, lines int) (string, error)
+	Info(ctx context.Context) (string, int)
+	Watch(ctx context.Context) <-chan struct{}
 }
 
 type Engine struct {
 	cfg    Config
-	client *herdr.Client
+	src    source
 	store  *state.Store
 	srv    *wsserver.Server
 	hub    *chatbridge.Hub
@@ -46,7 +58,9 @@ type Engine struct {
 	endpointPath string // where endpoint is kept across restarts; "" = memory only
 
 	trigger chan struct{}
-	subs    map[string]context.CancelFunc
+	// helpers holds the addresses of helper terminals currently blocked;
+	// poll goroutine only.
+	helpers map[string]bool
 }
 
 func New(cfg Config) *Engine {
@@ -56,8 +70,17 @@ func New(cfg Config) *Engine {
 	if cfg.DebounceFinished == 0 {
 		cfg.DebounceFinished = 4 * time.Second
 	}
-	c := herdr.New(cfg.SocketPath)
-	e := &Engine{cfg: cfg, client: c, store: state.NewStore()}
+	if cfg.AppBin == "" {
+		cfg.AppBin = "herdr-app"
+	}
+	if cfg.HCBin == "" {
+		cfg.HCBin = "herdr-core"
+	}
+	if cfg.Agents == nil {
+		cfg.Agents = []string{"claude", "codex"}
+	}
+	c := herdr.New(cfg.SocketPath, cfg.AppBin, cfg.Agents)
+	e := &Engine{cfg: cfg, src: c, store: state.NewStore(), helpers: map[string]bool{}}
 	e.srv = wsserver.NewServer(wsserver.AllowAll{}, c)
 	e.hub = chatbridge.NewHub(nil)
 	path := ""
@@ -102,7 +125,6 @@ func New(cfg Config) *Engine {
 	e.srv.SetPushEndpoint(e.setEndpoint)
 	e.srv.SetPoke(e.Poke)
 	e.trigger = make(chan struct{}, 1)
-	e.subs = map[string]context.CancelFunc{}
 	return e
 }
 
@@ -126,14 +148,9 @@ func (e *Engine) Poke() {
 }
 
 func (e *Engine) Run(ctx context.Context) error {
-	// probe herdr version for the welcome frame (best-effort)
-	if raw, err := e.client.Call(ctx, "ping", nil); err == nil {
-		var pong struct {
-			Version  string `json:"version"`
-			Protocol int    `json:"protocol"`
-		}
-		_ = json.Unmarshal(raw, &pong)
-		e.srv.SetHerdrInfo(pong.Version, pong.Protocol)
+	// herdr version for the welcome frame (best-effort)
+	if v, proto := e.src.Info(ctx); v != "" || proto != 0 {
+		e.srv.SetHerdrInfo(v, proto)
 	}
 
 	go e.pollLoop(ctx)
@@ -183,79 +200,41 @@ func (e *Engine) serveChat(ctx context.Context, l net.Listener) {
 func (e *Engine) pollLoop(ctx context.Context) {
 	t := time.NewTicker(e.cfg.PollInterval)
 	defer t.Stop()
-	defer e.cancelAllSubs()
-	// immediate first poll + subscribe so we don't wait a full interval
+	// Watch pokes (hc events) request an immediate poll; the store stays the
+	// single transition source, so notifications never double-fire.
+	go func() {
+		w := e.src.Watch(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-w:
+				if !ok {
+					return
+				}
+				e.Poke()
+			}
+		}
+	}()
 	e.pollOnce(ctx)
-	e.reconcileSubs(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			e.pollOnce(ctx)
-			e.reconcileSubs(ctx)
 		case <-e.trigger:
 			e.pollOnce(ctx)
-			e.reconcileSubs(ctx)
 		}
-	}
-}
-
-// reconcileSubs opens a per-pane agent_status_changed subscription for every
-// agent-bearing pane and cancels subscriptions for panes that are gone. Runs
-// only on the poll goroutine, so e.subs needs no lock. Subscription events
-// poke e.trigger (coalesced), causing an immediate pollOnce — the store stays
-// the single transition source, so notifications never double-fire.
-func (e *Engine) reconcileSubs(ctx context.Context) {
-	desired := map[string]bool{}
-	for _, p := range e.store.Snapshot() {
-		if p.Agent != "" {
-			desired[p.PaneID] = true
-		}
-	}
-	for id := range desired {
-		if _, ok := e.subs[id]; ok {
-			continue
-		}
-		cctx, cancel := context.WithCancel(ctx)
-		ch, err := e.client.Subscribe(cctx, id, "pane.agent_status_changed")
-		if err != nil {
-			cancel()
-			continue
-		}
-		e.subs[id] = cancel
-		go e.drainSub(ch)
-	}
-	for id, cancel := range e.subs {
-		if !desired[id] {
-			cancel()
-			delete(e.subs, id)
-		}
-	}
-}
-
-func (e *Engine) drainSub(ch <-chan herdr.Event) {
-	for range ch {
-		select {
-		case e.trigger <- struct{}{}:
-		default:
-		}
-	}
-}
-
-func (e *Engine) cancelAllSubs() {
-	for id, cancel := range e.subs {
-		cancel()
-		delete(e.subs, id)
 	}
 }
 
 func (e *Engine) pollOnce(ctx context.Context) {
-	panes, err := e.client.ListPanes(ctx)
+	snap, err := e.src.Snapshot(ctx)
 	if err != nil {
 		return
 	}
-	changes, transitions := e.store.Apply(panes)
+	changes, transitions := e.store.Apply(snap.Panes)
 	for _, ch := range changes {
 		if ch.Kind == "removed" {
 			e.hub.Drop(ch.PaneID)
@@ -268,25 +247,44 @@ func (e *Engine) pollOnce(ctx context.Context) {
 	}
 	// Workspaces before transitions, so a notification title uses this poll's
 	// workspace label.
-	if ws, err := e.client.ListWorkspaces(ctx); err == nil {
-		if e.store.ApplyWorkspaces(ws) {
-			e.srv.Broadcast(proto.WorkspacesSnapshot(e.store.Workspaces()))
-		}
+	if e.store.ApplyWorkspaces(snap.Workspaces) {
+		e.srv.Broadcast(proto.WorkspacesSnapshot(e.store.Workspaces()))
 	}
 	for _, tr := range transitions {
 		e.handleTransition(ctx, tr)
 	}
-	if tabs, err := e.client.ListTabs(ctx); err == nil {
-		if e.store.ApplyTabs(tabs) {
-			e.srv.Broadcast(proto.TabsSnapshot(e.store.Tabs()))
-		}
+	if e.store.ApplyTabs(snap.Tabs) {
+		e.srv.Broadcast(proto.TabsSnapshot(e.store.Tabs()))
 	}
+	e.handleHelpers(ctx, snap.Helpers)
+}
+
+// handleHelpers pushes once per blocked episode of a helper terminal,
+// attributed to its ancestor pane. A helper that leaves the list is
+// forgotten so a later re-block pushes again.
+func (e *Engine) handleHelpers(ctx context.Context, helpers []herdr.BlockedHelper) {
+	now := map[string]bool{}
+	for _, h := range helpers {
+		now[h.Address] = true
+		if e.helpers[h.Address] {
+			continue
+		}
+		ws := ""
+		for _, p := range e.store.Snapshot() {
+			if p.PaneID == h.AncestorPaneID {
+				ws = p.WorkspaceID
+				break
+			}
+		}
+		e.fire(ctx, notify.HelperBlocked(h.AncestorPaneID, ws, e.displayName(h.AncestorPaneID), h.Name))
+	}
+	e.helpers = now
 }
 
 func (e *Engine) handleTransition(ctx context.Context, tr state.Transition) {
 	body := ""
 	if tr.To == "blocked" {
-		if txt, err := e.client.ReadPane(ctx, tr.PaneID, "detection", 40); err == nil {
+		if txt, err := e.src.ReadPane(ctx, tr.PaneID, "detection", 40); err == nil {
 			body = lastNonEmptyLine(txt)
 		}
 	}

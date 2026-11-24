@@ -1,19 +1,11 @@
 package herdr
 
-import "encoding/json"
-
 type RPCError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
 func (e *RPCError) Error() string { return e.Code + ": " + e.Message }
-
-type Response struct {
-	ID     string          `json:"id"`
-	Result json.RawMessage `json:"result"`
-	Error  *RPCError       `json:"error"`
-}
 
 type PaneInfo struct {
 	PaneID      string `json:"pane_id"`
@@ -53,13 +45,6 @@ type TabInfo struct {
 	AgentStatus string `json:"agent_status"`
 	Focused     bool   `json:"focused"`
 	PaneCount   int    `json:"pane_count"`
-}
-
-// Event is a frame pushed on a subscription connection.
-type Event struct {
-	Type        string `json:"type"`
-	PaneID      string `json:"pane_id"`
-	AgentStatus string `json:"agent_status"`
 }
 
 // WorktreeEntry is one entry from herdr's worktree.list (scoped to one repo).

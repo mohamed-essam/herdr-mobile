@@ -108,3 +108,13 @@ func TestHTTPNotifierNon2xxIsError(t *testing.T) {
 		t.Fatal("expected error on 500 response")
 	}
 }
+
+func TestHelperBlockedPush(t *testing.T) {
+	p := HelperBlocked("t1", "w1", "proj", "lint")
+	if p.Kind != "blocked" || p.PaneID != "t1" || p.WorkspaceID != "w1" || p.Title != "proj needs you" || p.Body != "lint needs you" {
+		t.Fatalf("push = %+v", p)
+	}
+	if p := HelperBlocked("t1", "w1", "", "lint"); p.Title != "w1 needs you" {
+		t.Fatalf("empty name title = %q", p.Title)
+	}
+}

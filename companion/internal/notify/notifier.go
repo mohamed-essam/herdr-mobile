@@ -47,6 +47,16 @@ func ShouldNotify(tr state.Transition, displayName, lastBody string) (Push, bool
 	}
 }
 
+// HelperBlocked announces a blocked helper terminal under paneID's workspace.
+func HelperBlocked(paneID, workspaceID, displayName, helperName string) Push {
+	name := displayName
+	if name == "" {
+		name = workspaceID
+	}
+	return Push{Kind: "blocked", PaneID: paneID, WorkspaceID: workspaceID,
+		Title: name + " needs you", Body: helperName + " needs you"}
+}
+
 // Clear withdraws whatever notification the pane has on the phone.
 func Clear(paneID, workspaceID string) Push {
 	return Push{Kind: "clear", PaneID: paneID, WorkspaceID: workspaceID}

@@ -1,13 +1,11 @@
 package engine
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"net"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +45,7 @@ func readFrame(t *testing.T, c *websocket.Conn) map[string]any {
 func TestServerSendsWelcomeThenSnapshotThenUpdate(t *testing.T) {
 	// Build a store + server directly (engine's guts) to test the WS contract.
 	store := state.NewStore()
-	store.Apply([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
+	store.Apply([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
 
 	srvObj := wsserver.NewServer(wsserver.AllowAll{}, fakeRPC{})
 	srvObj.SetInitialSnapshot(store.Snapshot) // see server API note below
@@ -71,7 +69,7 @@ func TestServerSendsWelcomeThenSnapshotThenUpdate(t *testing.T) {
 	}
 
 	// broadcast an update
-	srvObj.Broadcast([]byte(`{"t":"pane_update","pane":{"paneId":"w6:p1","agentStatus":"blocked"}}`))
+	srvObj.Broadcast([]byte(`{"t":"pane_update","pane":{"paneId":"t1","agentStatus":"blocked"}}`))
 	f := readFrame(t, c)
 	if f["t"] != "pane_update" {
 		t.Fatalf("want pane_update, got %v", f["t"])
@@ -104,128 +102,62 @@ func (fakeRPC) ListWorktrees(context.Context, string) ([]herdr.WorktreeEntry, er
 	return nil, nil
 }
 
-// fakeHerdr is a minimal in-process herdr daemon stand-in, local to the
-// engine package's tests. It intentionally does not touch the internal/herdr
-// package's own A2 test fake.
+// fakeHerdr stands in for the herdr client: tests set the snapshot it
+// returns and poke its watch channel.
 type fakeHerdr struct {
-	ln         net.Listener
-	path       string
-	mu         sync.Mutex
-	panes      []herdr.PaneInfo
-	workspaces []herdr.WorkspaceInfo
-	tabs       []herdr.TabInfo
-	subs       []chan map[string]any
+	mu    sync.Mutex
+	snap  herdr.Snapshot
+	err   error
+	watch chan struct{}
+	calls int
 }
 
 func newFakeHerdr(t *testing.T) *fakeHerdr {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "herdr.sock")
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeHerdr{ln: ln, path: path}
-	go f.serve()
-	t.Cleanup(func() {
-		ln.Close()
-		f.mu.Lock()
-		for _, ch := range f.subs {
-			close(ch)
-		}
-		f.subs = nil
-		f.mu.Unlock()
-	})
-	return f
+	return &fakeHerdr{watch: make(chan struct{}, 4)}
 }
 
-func (f *fakeHerdr) SocketPath() string { return f.path }
+func (f *fakeHerdr) Snapshot(context.Context) (herdr.Snapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.snap, f.err
+}
+func (f *fakeHerdr) ReadPane(context.Context, string, string, int) (string, error) { return "", nil }
+func (f *fakeHerdr) Info(context.Context) (string, int)                            { return "0.1.0", 1 }
+func (f *fakeHerdr) Watch(context.Context) <-chan struct{}                         { return f.watch }
 
-func (f *fakeHerdr) SetPanes(p []herdr.PaneInfo) { f.mu.Lock(); f.panes = p; f.mu.Unlock() }
+func (f *fakeHerdr) Calls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.calls }
+
+func (f *fakeHerdr) SetPanes(p []herdr.PaneInfo) { f.mu.Lock(); f.snap.Panes = p; f.mu.Unlock() }
 
 func (f *fakeHerdr) SetWorkspaces(w []herdr.WorkspaceInfo) {
 	f.mu.Lock()
-	f.workspaces = w
+	f.snap.Workspaces = w
 	f.mu.Unlock()
 }
 
-func (f *fakeHerdr) SetTabs(t []herdr.TabInfo) { f.mu.Lock(); f.tabs = t; f.mu.Unlock() }
+func (f *fakeHerdr) SetTabs(t []herdr.TabInfo) { f.mu.Lock(); f.snap.Tabs = t; f.mu.Unlock() }
 
-func (f *fakeHerdr) serve() {
-	for {
-		c, err := f.ln.Accept()
-		if err != nil {
-			return
-		}
-		go f.handle(c)
-	}
-}
-
-func (f *fakeHerdr) handle(c net.Conn) {
-	defer c.Close()
-	line, err := bufio.NewReader(c).ReadBytes('\n')
-	if err != nil {
-		return
-	}
-	var req struct {
-		ID     string         `json:"id"`
-		Method string         `json:"method"`
-		Params map[string]any `json:"params"`
-	}
-	if json.Unmarshal(line, &req) != nil {
-		return
-	}
-	enc := json.NewEncoder(c)
-	switch req.Method {
-	case "ping":
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "pong", "version": "0.7.1", "protocol": 14}})
-	case "pane.list":
-		f.mu.Lock()
-		panes := f.panes
-		f.mu.Unlock()
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "pane_list", "panes": panes}})
-	case "pane.read":
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "pane_read", "read": map[string]any{"pane_id": req.Params["pane_id"], "source": req.Params["source"], "text": ""}}})
-	case "workspace.list":
-		f.mu.Lock()
-		workspaces := f.workspaces
-		f.mu.Unlock()
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "workspace_list", "workspaces": workspaces}})
-	case "tab.list":
-		f.mu.Lock()
-		tabs := f.tabs
-		f.mu.Unlock()
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "tab_list", "tabs": tabs}})
-	case "events.subscribe":
-		ch := make(chan map[string]any, 16)
-		f.mu.Lock()
-		f.subs = append(f.subs, ch)
-		f.mu.Unlock()
-		enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"type": "subscription_started"}})
-		for ev := range ch {
-			if err := enc.Encode(ev); err != nil {
-				return
-			}
-		}
-	default:
-		enc.Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": "unknown_method", "message": req.Method}})
-	}
-}
-
-func (f *fakeHerdr) PushEvent(paneID, status string) {
+func (f *fakeHerdr) SetHelpers(h []herdr.BlockedHelper) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, ch := range f.subs {
-		select {
-		case ch <- map[string]any{"type": "pane.agent_status_changed", "pane_id": paneID, "agent_status": status}:
-		default:
-		}
-	}
+	f.snap.Helpers = h
+	f.mu.Unlock()
+}
+
+func (f *fakeHerdr) SetErr(err error) { f.mu.Lock(); f.err = err; f.mu.Unlock() }
+
+// newEngine builds an engine reading from the fake.
+func newEngine(f *fakeHerdr, cfg Config) *Engine {
+	cfg.ListenAddr = "127.0.0.1:0"
+	e := New(cfg)
+	e.src = f
+	return e
 }
 
 func TestEngineFiresBlockedPushToRegisteredEndpoint(t *testing.T) {
 	f := newFakeHerdr(t)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
 
 	gotPush := make(chan map[string]any, 1)
 	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +167,7 @@ func TestEngineFiresBlockedPushToRegisteredEndpoint(t *testing.T) {
 	}))
 	defer pushSrv.Close()
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0", PollInterval: 100 * time.Millisecond})
+	e := newEngine(f, Config{PollInterval: 100 * time.Millisecond})
 	e.setEndpoint(pushSrv.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -243,7 +175,7 @@ func TestEngineFiresBlockedPushToRegisteredEndpoint(t *testing.T) {
 	go e.pollLoop(ctx)
 
 	time.Sleep(200 * time.Millisecond) // first poll establishes "working"
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
 
 	select {
 	case m := <-gotPush:
@@ -270,10 +202,10 @@ func pushRecorder(t *testing.T) (*httptest.Server, chan map[string]any) {
 
 func TestClosedPaneFiresClearPush(t *testing.T) {
 	f := newFakeHerdr(t)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
 	pushSrv, gotPush := pushRecorder(t)
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0", PollInterval: 100 * time.Millisecond})
+	e := newEngine(f, Config{PollInterval: 100 * time.Millisecond})
 	e.setEndpoint(pushSrv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -284,7 +216,7 @@ func TestClosedPaneFiresClearPush(t *testing.T) {
 
 	select {
 	case m := <-gotPush:
-		if m["kind"] != "clear" || m["paneId"] != "w6:p1" || m["workspaceId"] != "w6" {
+		if m["kind"] != "clear" || m["paneId"] != "t1" || m["workspaceId"] != "w6" {
 			t.Fatalf("bad push for a closed pane: %v", m)
 		}
 	case <-time.After(2 * time.Second):
@@ -294,17 +226,17 @@ func TestClosedPaneFiresClearPush(t *testing.T) {
 
 func TestFinishedIsSuppressedWhenPaneClosesDuringDebounce(t *testing.T) {
 	f := newFakeHerdr(t)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
 	pushSrv, gotPush := pushRecorder(t)
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0", PollInterval: 100 * time.Millisecond, DebounceFinished: 500 * time.Millisecond})
+	e := newEngine(f, Config{PollInterval: 100 * time.Millisecond, DebounceFinished: 500 * time.Millisecond})
 	e.setEndpoint(pushSrv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go e.pollLoop(ctx)
 
 	time.Sleep(200 * time.Millisecond)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "idle"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "idle"}})
 	time.Sleep(200 * time.Millisecond) // working -> idle seen; finished is debouncing
 	f.SetPanes(nil)
 
@@ -323,7 +255,7 @@ func TestFinishedIsSuppressedWhenPaneClosesDuringDebounce(t *testing.T) {
 
 func TestResumeFiresClearPush(t *testing.T) {
 	f := newFakeHerdr(t)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
 
 	gotPush := make(chan map[string]any, 4)
 	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +265,7 @@ func TestResumeFiresClearPush(t *testing.T) {
 	}))
 	defer pushSrv.Close()
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0", PollInterval: 100 * time.Millisecond})
+	e := newEngine(f, Config{PollInterval: 100 * time.Millisecond})
 	e.setEndpoint(pushSrv.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -341,14 +273,14 @@ func TestResumeFiresClearPush(t *testing.T) {
 	go e.pollLoop(ctx)
 
 	time.Sleep(200 * time.Millisecond) // first poll establishes "blocked"
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
 
 	deadline := time.After(2 * time.Second)
 	for {
 		select {
 		case m := <-gotPush:
 			if m["kind"] == "clear" {
-				if m["paneId"] != "w6:p1" || m["workspaceId"] != "w6" {
+				if m["paneId"] != "t1" || m["workspaceId"] != "w6" {
 					t.Fatalf("bad clear push: %v", m)
 				}
 				return
@@ -360,9 +292,9 @@ func TestResumeFiresClearPush(t *testing.T) {
 	}
 }
 
-func TestEngineSubscriptionTriggersFastPoll(t *testing.T) {
+func TestEngineWatchTriggersFastPoll(t *testing.T) {
 	f := newFakeHerdr(t)
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "working"}})
 
 	gotPush := make(chan map[string]any, 1)
 	pushSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -376,19 +308,19 @@ func TestEngineSubscriptionTriggersFastPoll(t *testing.T) {
 	defer pushSrv.Close()
 
 	// Poll interval long enough that the TICKER cannot be what delivers the push.
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0", PollInterval: 5 * time.Second})
+	e := newEngine(f, Config{PollInterval: 5 * time.Second})
 	e.setEndpoint(pushSrv.URL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go e.pollLoop(ctx)
 
-	// Let the immediate first poll establish "working" and open the subscription.
+	// Let the immediate first poll establish "working".
 	time.Sleep(300 * time.Millisecond)
 
-	// Flip to blocked and notify via the subscription (not the ticker).
-	f.SetPanes([]herdr.PaneInfo{{PaneID: "w6:p1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
-	f.PushEvent("w6:p1", "blocked")
+	// Flip to blocked and notify via the watch (not the ticker).
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w6", Agent: "claude", AgentStatus: "blocked"}})
+	f.watch <- struct{}{}
 
 	select {
 	case m := <-gotPush:
@@ -396,7 +328,7 @@ func TestEngineSubscriptionTriggersFastPoll(t *testing.T) {
 			t.Fatalf("want blocked push, got %v", m)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("subscription did not trigger a fast poll/push within 2s (ticker is 5s)")
+		t.Fatal("watch did not trigger a fast poll/push within 2s (ticker is 5s)")
 	}
 }
 
@@ -406,10 +338,10 @@ func TestPollOncePopulatesWorkspacesAndTabs(t *testing.T) {
 		{WorkspaceID: "w7", Label: "omega3", Number: 4, PaneCount: 2, TabCount: 2},
 	})
 	f.SetTabs([]herdr.TabInfo{
-		{TabID: "w7:t1", Label: "1", Number: 1, WorkspaceID: "w7"},
+		{TabID: "t1", Label: "1", Number: 1, WorkspaceID: "w7"},
 	})
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0"})
+	e := newEngine(f, Config{})
 	e.pollOnce(context.Background())
 
 	ws := e.store.Workspaces()
@@ -417,7 +349,7 @@ func TestPollOncePopulatesWorkspacesAndTabs(t *testing.T) {
 		t.Fatalf("workspaces not populated: %+v", ws)
 	}
 	tabs := e.store.Tabs()
-	if len(tabs) != 1 || tabs[0].TabID != "w7:t1" {
+	if len(tabs) != 1 || tabs[0].TabID != "t1" {
 		t.Fatalf("tabs not populated: %+v", tabs)
 	}
 }
@@ -425,22 +357,94 @@ func TestPollOncePopulatesWorkspacesAndTabs(t *testing.T) {
 func TestDisplayNamePrefersWorkspaceLabel(t *testing.T) {
 	f := newFakeHerdr(t)
 	f.SetPanes([]herdr.PaneInfo{
-		{PaneID: "w7:p1", WorkspaceID: "w7", CWD: "/home/me/work/herdr-mobile"},
-		{PaneID: "w8:p1", WorkspaceID: "w8", CWD: "/home/me/work/omega3"},
-		{PaneID: "w9:p1", WorkspaceID: "w9"},
+		{PaneID: "t1", WorkspaceID: "w7", CWD: "/home/me/work/herdr-mobile"},
+		{PaneID: "t2", WorkspaceID: "w8", CWD: "/home/me/work/omega3"},
+		{PaneID: "t3", WorkspaceID: "w9"},
 	})
 	f.SetWorkspaces([]herdr.WorkspaceInfo{{WorkspaceID: "w7", Label: "mobile chat"}})
 
-	e := New(Config{SocketPath: f.SocketPath(), ListenAddr: "127.0.0.1:0"})
+	e := newEngine(f, Config{})
 	e.pollOnce(context.Background())
 
 	for pane, want := range map[string]string{
-		"w7:p1": "mobile chat", // the workspace label, not the repo folder
-		"w8:p1": "omega3",      // no label: the cwd basename
-		"w9:p1": "w9",          // neither: the raw id
+		"t1": "mobile chat", // the workspace label, not the repo folder
+		"t2": "omega3",      // no label: the cwd basename
+		"t3": "w9",          // neither: the raw id
 	} {
 		if got := e.displayName(pane); got != want {
 			t.Errorf("displayName(%s) = %q, want %q", pane, got, want)
 		}
 	}
+}
+
+func TestWatchPokeTriggersPoll(t *testing.T) {
+	f := newFakeHerdr(t)
+	e := newEngine(f, Config{PollInterval: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.pollLoop(ctx)
+	waitCalls := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for f.Calls() < n {
+			if time.Now().After(deadline) {
+				t.Fatalf("snapshot calls = %d, want >= %d", f.Calls(), n)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitCalls(1)
+	f.watch <- struct{}{}
+	waitCalls(2)
+}
+
+func TestPollErrorKeepsStore(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "working"}})
+	e := newEngine(f, Config{})
+	e.pollOnce(context.Background())
+	f.SetErr(errors.New("hc down"))
+	f.SetPanes(nil)
+	e.pollOnce(context.Background())
+	if got := e.store.Snapshot(); len(got) != 1 || got[0].PaneID != "t1" {
+		t.Fatalf("store changed on a failed poll: %+v", got)
+	}
+}
+
+func TestHelperBlockedPushesOnce(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.SetPanes([]herdr.PaneInfo{{PaneID: "t1", WorkspaceID: "w1", Agent: "claude", AgentStatus: "working"}})
+	f.SetWorkspaces([]herdr.WorkspaceInfo{{WorkspaceID: "w1", Label: "proj"}})
+	pushSrv, got := pushRecorder(t)
+	e := newEngine(f, Config{})
+	e.setEndpoint(pushSrv.URL)
+	ctx := context.Background()
+
+	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
+	for i := 0; i < 3; i++ {
+		e.pollOnce(ctx)
+	}
+	check := func() {
+		t.Helper()
+		select {
+		case m := <-got:
+			if m["kind"] != "blocked" || m["paneId"] != "t1" || m["body"] != "lint needs you" || m["title"] != "proj needs you" {
+				t.Fatalf("bad helper push: %v", m)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no helper push")
+		}
+	}
+	check()
+	select {
+	case m := <-got:
+		t.Fatalf("duplicate push: %v", m)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	f.SetHelpers(nil)
+	e.pollOnce(ctx)
+	f.SetHelpers([]herdr.BlockedHelper{{Address: "t9", AncestorPaneID: "t1", Name: "lint"}})
+	e.pollOnce(ctx)
+	check()
 }
