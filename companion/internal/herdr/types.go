@@ -26,11 +26,6 @@ type PaneInfo struct {
 	TerminalID  string `json:"terminal_id"`
 }
 
-type paneListResult struct {
-	Type  string     `json:"type"`
-	Panes []PaneInfo `json:"panes"`
-}
-
 type WorktreeInfo struct {
 	RepoName         string `json:"repo_name"`
 	RepoRoot         string `json:"repo_root"`
@@ -50,11 +45,6 @@ type WorkspaceInfo struct {
 	Worktree    *WorktreeInfo `json:"worktree,omitempty"`
 }
 
-type workspaceListResult struct {
-	Type       string          `json:"type"`
-	Workspaces []WorkspaceInfo `json:"workspaces"`
-}
-
 type TabInfo struct {
 	TabID       string `json:"tab_id"`
 	Label       string `json:"label"`
@@ -65,45 +55,11 @@ type TabInfo struct {
 	PaneCount   int    `json:"pane_count"`
 }
 
-type tabListResult struct {
-	Type string    `json:"type"`
-	Tabs []TabInfo `json:"tabs"`
-}
-
-type paneReadResult struct {
-	Type string `json:"type"`
-	Read struct {
-		PaneID string `json:"pane_id"`
-		Source string `json:"source"`
-		Text   string `json:"text"`
-	} `json:"read"`
-}
-
 // Event is a frame pushed on a subscription connection.
 type Event struct {
 	Type        string `json:"type"`
 	PaneID      string `json:"pane_id"`
 	AgentStatus string `json:"agent_status"`
-}
-
-// paneRef is the {pane_id, terminal_id} carried by create/split/start results.
-type paneRef struct {
-	PaneID     string `json:"pane_id"`
-	TerminalID string `json:"terminal_id"`
-}
-type paneInfoResult struct {
-	Pane paneRef `json:"pane"`
-}
-type rootPaneResult struct {
-	RootPane paneRef `json:"root_pane"`
-}
-type agentStartedResult struct {
-	Agent paneRef `json:"agent"`
-}
-type agentManifestsResult struct {
-	Manifests []struct {
-		Agent string `json:"agent"`
-	} `json:"manifests"`
 }
 
 // WorktreeEntry is one entry from herdr's worktree.list (scoped to one repo).
@@ -116,11 +72,6 @@ type WorktreeEntry struct {
 	IsLinkedWorktree bool   `json:"is_linked_worktree"`
 	OpenWorkspaceID  string `json:"open_workspace_id"`
 	Label            string `json:"label"`
-}
-
-type worktreeListResult struct {
-	Type      string          `json:"type"`
-	Worktrees []WorktreeEntry `json:"worktrees"`
 }
 
 // Snapshot is the phone-facing view built from hc terminals and the app layout.
