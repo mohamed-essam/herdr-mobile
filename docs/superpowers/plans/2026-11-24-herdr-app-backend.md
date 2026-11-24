@@ -45,7 +45,9 @@ Throwaway; no code kept. Decides the attach argv used in Task 6.
 - [ ] **Step 1:** `herdr-core run --bg --name attach-probe bash` (unlabeled, so the window does not show it). Note its address `tX` and `cols/rows` from `herdr-core get tX --json`.
 - [ ] **Step 2:** In a pty of 60x20 (`script -qc "stty cols 60 rows 20; timeout 3 herdr-core attach tX" /dev/null`), then `herdr-core get tX --json` again. Repeat with `--observe`.
 - [ ] **Step 3:** `herdr-core kill tX && herdr-core rm tX`.
-- [ ] **Step 4:** Record the result in the plan's Task 6 note: if the plain attach changed cols/rows, Task 6 uses `--observe` by default; otherwise plain attach. Either way pass `--history 1000`.
+- [x] **Step 4:** Record the result in the plan's Task 6 note: if the plain attach changed cols/rows, Task 6 uses `--observe` by default; otherwise plain attach. Either way pass `--history 1000`.
+
+**Result (2026-11-24, run by the controller on t16/t17):** `--observe` at 60x20 left the terminal at 200x120. A plain attach at 60x20 resized it to 60x20, and it **stayed** 60x20 after detaching. Also, when the attach's stdin hit EOF (`script` with no tty), the EOF went to the program as ctrl+D and bash exited. So Task 6 attaches with `--observe` by default (spec: "default to `--observe` for viewing and only drop it while the phone is typing"), and closing the phone's terminal view must never forward EOF/ctrl+D to the program.
 
 ### Task 1: hc JSON-RPC client and event watcher
 
@@ -180,10 +182,11 @@ Throwaway; no code kept. Decides the attach argv used in Task 6.
 - Modify: `companion/internal/wsserver/server.go` (`attachArgv`), `companion/internal/wsserver/server_test.go`, `companion/cmd/herdr-mobiled/main.go`, `companion/deploy/README.md`, `README.md` (setup section), `CHANGELOG.md`
 
 **Interfaces:**
-- `func (s *Server) SetAttachArgv(f func(target string) []string)`; engine sets it to `[]string{cfg.HCBin, "attach", target, "--history", "1000"}` plus `"--observe"` if Task 0 found that plain attach resizes. Default in `NewServer` = same with `herdr-core`.
+- `func (s *Server) SetAttachArgv(f func(target string, observe bool) []string)`; engine sets it to `[]string{cfg.HCBin, "attach", "--history", "1000", target}` plus `"--observe"` when `observe`. Default in `NewServer` = same with `herdr-core`.
+- Per Task 0: a `term_open` session starts with an **observe** attach. The first `term_input` on that session swaps it for a writer attach (close the observer PTY, start the non-observe argv at the session's last `term_resize` size, then write the input). It stays a writer until `term_close`. Closing a session (either kind) must end the attach process by closing the PTY / signal — never by writing EOF or `\x04` to it.
 - Flags: `--socket` (default per Global Constraints, help "path to the herdr-core socket"), `--herdr-app` (default `herdr-app`), `--hc` (default `herdr-core`), `--agents` (default `claude,codex`, comma-split, trimmed, empties dropped).
 
-- [ ] **Step 1: Failing tests:** wsserver `TestAttachArgvUsesHC` (term_open on `t7` spawns the configured argv; use the existing fake-pty seam); main `TestDefaultSocket` (with `XDG_RUNTIME_DIR=/x` → `/x/herdr-core/default.sock`; unset → `/run/user/<uid>/herdr-core/default.sock`) and `TestParseAgents` (`" claude, ,codex"` → `[claude codex]`).
+- [ ] **Step 1: Failing tests:** wsserver `TestAttachArgvUsesHC` (term_open on `t7` spawns the configured argv with `observe=true`; use the existing fake-pty seam), `TestTermInputSwapsToWriter` (first `term_input` → observer closed, writer argv spawned with `observe=false`, input bytes written to the writer; a second input does not respawn), `TestTermCloseNoEOF` (closing either session writes no `\x04`); main `TestDefaultSocket` (with `XDG_RUNTIME_DIR=/x` → `/x/herdr-core/default.sock`; unset → `/run/user/<uid>/herdr-core/default.sock`) and `TestParseAgents` (`" claude, ,codex"` → `[claude codex]`).
 - [ ] **Step 2:** `go test ./internal/wsserver/ ./cmd/herdr-mobiled/` — FAIL.
 - [ ] **Step 3:** Implement; update docs (requirements: herdr-app ≥ 0.1.17, herdr-core ≥ 0.1.22; the unit's PATH already includes `~/.local/bin`; the old herdr is no longer supported — use a pre-change release for it).
 - [ ] **Step 4:** `go test ./... && go vet ./...` — PASS.
