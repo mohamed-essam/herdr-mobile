@@ -98,7 +98,7 @@ struct DashboardScreen: View {
                         }
                         ForEach(resumed, id: \.paneId) { a in
                             let context = contexts[a.paneId]
-                            ResumedRow(paneId: a.paneId, label: context?.workspaceLabel ?? "pane", number: context?.workspaceNumber ?? 0, answer: a.label)
+                            ResumedRow(paneId: a.paneId, label: context?.title ?? "pane", number: context?.workspaceNumber ?? 0, answer: a.label)
                                 .id("resumed:\(a.paneId)")
                         }
                     }
@@ -115,7 +115,7 @@ struct DashboardScreen: View {
     private func bottom(repos: [RepoNode], contexts: [String: PaneContext]) -> some View {
         Group {
             if let last = store.answers.resumed.last {
-                let label = contexts[last.paneId]?.workspaceLabel ?? "pane"
+                let label = contexts[last.paneId]?.title ?? "pane"
                 Text("Answer sent to \(label)")
                     .font(HerdrFont.small).foregroundStyle(c.text)
                     .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
@@ -261,7 +261,7 @@ private struct NeedsYouCard: View {
             HStack(spacing: 12) {
                 WorkspaceBadge(number: ctx.workspaceNumber)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ctx.workspaceLabel).font(HerdrFont.title).foregroundStyle(c.text).lineLimit(1)
+                    Text(ctx.title).font(HerdrFont.title).foregroundStyle(c.text).lineLimit(1)
                     Text(ctx.meta).font(HerdrFont.meta).foregroundStyle(c.overlay2).lineLimit(1)
                 }
                 Spacer()
@@ -438,8 +438,8 @@ private struct PaneRow: View {
         HStack(spacing: 12) {
             WorkspaceBadge(number: ctx.workspaceNumber)
             VStack(alignment: .leading, spacing: 2) {
-                let repo = !ctx.repoName.isEmpty && ctx.repoName != ctx.workspaceLabel ? " · \(ctx.repoName)" : ""
-                Text("\(Text(ctx.workspaceLabel).font(HerdrFont.title).foregroundStyle(c.text))\(Text(repo).font(.system(size: 13)).foregroundStyle(c.overlay2))")
+                let repo = !ctx.repoName.isEmpty && ctx.repoName != ctx.title ? " · \(ctx.repoName)" : ""
+                Text("\(Text(ctx.title).font(HerdrFont.title).foregroundStyle(c.text))\(Text(repo).font(.system(size: 13)).foregroundStyle(c.overlay2))")
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     Text(activityLine(pane.activity) ?? [pane.displayName, ctx.tabCrumb].filter { !$0.isEmpty }.joined(separator: " · "))

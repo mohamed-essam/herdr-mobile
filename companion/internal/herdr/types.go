@@ -16,6 +16,7 @@ type PaneInfo struct {
 	Agent       string `json:"agent"`
 	AgentStatus string `json:"agent_status"`
 	TerminalID  string `json:"terminal_id"`
+	SessionName string `json:"session_name"`
 }
 
 type WorktreeInfo struct {

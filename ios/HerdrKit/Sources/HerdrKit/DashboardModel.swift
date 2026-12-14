@@ -266,6 +266,12 @@ public struct PaneContext: Equatable, Sendable {
         self.tabNumber = tabNumber
     }
 
+    /// A dashboard item's title: the Claude session name, else the workspace label.
+    public var title: String {
+        if let name = pane.sessionName, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
+        return workspaceLabel
+    }
+
     /// "tab 1", else the tab's label, else "".
     public var tabCrumb: String { tabNumber > 0 ? "tab \(tabNumber)" : tabLabel }
 

@@ -41,6 +41,10 @@ fun fallbackContext(pane: Pane): PaneContext = PaneContext(
     tabNumber = 0,
 )
 
+/** A dashboard row's title: the Claude session name, else the workspace label. */
+fun paneTitle(ctx: PaneContext): String =
+    ctx.pane.sessionName?.takeIf { it.isNotBlank() } ?: ctx.workspaceLabel
+
 /** "tab 1" from a tab's number, else its label, else empty. */
 fun tabCrumb(ctx: PaneContext): String = when {
     ctx.tabNumber > 0 -> "tab ${ctx.tabNumber}"

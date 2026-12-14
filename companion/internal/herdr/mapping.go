@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func paneStatus(t Terminal) string {
@@ -39,6 +40,23 @@ func agentName(t Terminal, agents []string) string {
 		}
 	}
 	return ""
+}
+
+// sessionName is a Claude pane's session name: Claude Code puts it in the
+// terminal title. An unnamed session's title is "Claude Code", which gives
+// "". A leading spinner glyph (✳, braille) is dropped. Other agents give "".
+func sessionName(t Terminal, agent string) string {
+	if agent != "claude" {
+		return ""
+	}
+	name := strings.TrimSpace(strings.TrimLeftFunc(t.Title, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsSymbol(r) || (r >= 0x2800 && r <= 0x28FF) ||
+			strings.ContainsRune("✳✶✻✽✢·*", r)
+	}))
+	if name == "Claude Code" {
+		return ""
+	}
+	return name
 }
 
 func statusRank(s string) int {
@@ -115,9 +133,11 @@ func BuildSnapshot(terms []Terminal, layout *Layout, agents []string) Snapshot {
 		if t.Foreground != nil && t.Foreground.CWD != "" {
 			cwd = t.Foreground.CWD
 		}
+		agent := agentName(t, agents)
 		snap.Panes = append(snap.Panes, PaneInfo{
 			PaneID: t.Address, WorkspaceID: sid, TabID: tid, CWD: cwd,
-			Agent: agentName(t, agents), AgentStatus: st, TerminalID: t.Address,
+			Agent: agent, AgentStatus: st, TerminalID: t.Address,
+			SessionName: sessionName(t, agent),
 		})
 		w, ok := wss[sid]
 		if !ok {

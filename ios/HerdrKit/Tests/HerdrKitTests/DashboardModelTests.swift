@@ -238,6 +238,15 @@ private let closeTree = buildTree(
     #expect(bare.breadcrumb == "")
 }
 
+@Test func anItemIsTitledBySessionNameElseWorkspace() {
+    var named = pane("w1:p1")
+    named.sessionName = "Fix login"
+    let ctx = PaneContext(pane: named, workspaceLabel: "api", workspaceNumber: 1, repoName: "shop", tabLabel: "", tabNumber: 1)
+    #expect(ctx.title == "Fix login")
+    let plain = PaneContext(pane: pane("w1:p1"), workspaceLabel: "api", workspaceNumber: 1, repoName: "shop", tabLabel: "", tabNumber: 1)
+    #expect(plain.title == "api")
+}
+
 @Test func aPaneOpensWithATerminalOrAChat() {
     #expect(pane("p", terminal: "term_1").canOpen)
     #expect(pane("p", terminal: "", chat: true).canOpen)

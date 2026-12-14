@@ -188,3 +188,40 @@ func TestBlockedHelpers(t *testing.T) {
 		t.Errorf("cycle: %+v", h)
 	}
 }
+
+func TestSessionName(t *testing.T) {
+	claude := &Status{App: "claude-code"}
+	cases := []struct {
+		name string
+		t    Terminal
+		want string
+	}{
+		{"named", Terminal{Title: "Quantum-Istio", Status: claude}, "Quantum-Istio"},
+		{"default title", Terminal{Title: "Claude Code", Status: claude}, ""},
+		{"spinner prefix", Terminal{Title: "✳ Fix login", Status: claude}, "Fix login"},
+		{"braille spinner", Terminal{Title: "⠂ Fix login", Status: claude}, "Fix login"},
+		{"empty", Terminal{Title: "  ", Status: claude}, ""},
+		{"foreground claude", Terminal{Title: "Docs", Foreground: &Foreground{Name: "claude"}}, "Docs"},
+		{"shell", Terminal{Title: "messam@qube:~"}, ""},
+		{"codex", Terminal{Title: "codex task", Status: &Status{App: "codex"}}, ""},
+	}
+	for _, c := range cases {
+		if got := sessionName(c.t, agentName(c.t, []string{"claude"})); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSnapshotCarriesSessionName(t *testing.T) {
+	a := term("t1", "s1", "b1", &Status{App: "claude-code", State: "idle"})
+	a.Title = "Quantum-Mesh"
+	b := term("t2", "s1", "b1", nil)
+	b.Title = "zsh"
+	snap := BuildSnapshot([]Terminal{a, b}, nil, nil)
+	if got := snap.Panes[0].SessionName; got != "Quantum-Mesh" {
+		t.Errorf("claude pane: got %q", got)
+	}
+	if got := snap.Panes[1].SessionName; got != "" {
+		t.Errorf("shell pane: got %q", got)
+	}
+}

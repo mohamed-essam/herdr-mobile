@@ -36,6 +36,10 @@ type Pane struct {
 	// herdr-chat mod (nil while no mod is live). omitempty keeps older apps
 	// unaffected.
 	Context *Context `json:"context,omitempty"`
+	// SessionName is the Claude session's name (from the terminal title);
+	// empty for unnamed sessions and other panes. The app shows it instead
+	// of the workspace label. omitempty keeps older apps unaffected.
+	SessionName string `json:"sessionName,omitempty"`
 }
 
 // Activity is a one-line summary of a pane's latest chat event. Kind is
@@ -149,7 +153,7 @@ func NewStore() *Store {
 func toPane(i herdr.PaneInfo) Pane {
 	return Pane{PaneID: i.PaneID, WorkspaceID: i.WorkspaceID, TabID: i.TabID,
 		TerminalID: i.TerminalID, CWD: i.CWD, Focused: i.Focused,
-		Agent: i.Agent, AgentStatus: i.AgentStatus}
+		Agent: i.Agent, AgentStatus: i.AgentStatus, SessionName: i.SessionName}
 }
 
 func (s *Store) Apply(infos []herdr.PaneInfo) ([]Change, []Transition) {

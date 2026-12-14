@@ -213,14 +213,14 @@ fun DashboardScreen(
                                 enabled = connected,
                                 onOpen = { open(p) },
                                 onLongPress = { openSheet(paneAction(p, tabOf(p.paneId, tree))) },
-                                onAnswer = { ask, item, label -> answer(p, ask, item, label, ctx.workspaceLabel) },
+                                onAnswer = { ask, item, label -> answer(p, ask, item, label, paneTitle(ctx)) },
                                 modifier = dim.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
                         items(resumed, key = { "r:" + it.paneId }) { a ->
                             val ctx = panes.firstOrNull { it.paneId == a.paneId }?.let(::ctxOf)
                             ResumedRow(
-                                ctx?.workspaceLabel ?: "pane", ctx?.workspaceNumber ?: 0, a.label,
+                                ctx?.let(::paneTitle) ?: "pane", ctx?.workspaceNumber ?: 0, a.label,
                                 dim.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
@@ -461,7 +461,7 @@ private fun NeedsYouCard(
             WorkspaceBadge(ctx.workspaceNumber)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(ctx.workspaceLabel, style = HerdrType.title, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(paneTitle(ctx), style = HerdrType.title, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(paneMeta(ctx), style = HerdrType.meta, color = c.overlay2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(relativeAge(pane.activity?.ts ?: 0, now), style = HerdrType.meta, color = c.overlay2)
@@ -610,8 +610,9 @@ private fun PaneListRow(ctx: PaneContext, ageColor: Color, now: Long, onOpen: (P
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 buildAnnotatedString {
-                    append(ctx.workspaceLabel)
-                    if (ctx.repoName.isNotBlank() && ctx.repoName != ctx.workspaceLabel) {
+                    val title = paneTitle(ctx)
+                    append(title)
+                    if (ctx.repoName.isNotBlank() && ctx.repoName != title) {
                         withStyle(SpanStyle(fontFamily = SansFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, color = c.overlay2)) {
                             append(" · ${ctx.repoName}")
                         }

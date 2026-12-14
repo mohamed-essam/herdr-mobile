@@ -24,6 +24,8 @@ data class Pane(
     val bgRunning: Int = 0,
     /** The Claude session's context-window fill; null when no herdr-chat mod is live. */
     val context: PaneUsage? = null,
+    /** The Claude session's name; null for unnamed sessions and other panes. */
+    val sessionName: String? = null,
 )
 
 /**

@@ -23,6 +23,8 @@ public struct Pane: Equatable, Sendable {
     public let bgRunning: Int
     /// The Claude session's context-window fill; nil when no herdr-chat mod is live.
     public let context: PaneUsage?
+    /// The Claude session's name; nil for unnamed sessions and other panes.
+    public var sessionName: String? = nil
 }
 
 /// A session's context window: `percent` of `window` tokens used (`tokens` when the engine reported them).
@@ -243,6 +245,7 @@ extension Pane: Decodable {
         ask = try c.value("ask")
         bgRunning = try c.value("bgRunning", or: 0)
         context = try? c.value("context")
+        sessionName = try? c.value("sessionName")
     }
 }
 

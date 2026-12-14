@@ -9,6 +9,7 @@ import dev.herdr.mobile.ui.WorkspaceNode
 import dev.herdr.mobile.ui.paneBreadcrumb
 import dev.herdr.mobile.ui.paneContexts
 import dev.herdr.mobile.ui.paneMeta
+import dev.herdr.mobile.ui.paneTitle
 import dev.herdr.mobile.ui.relativeAge
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -34,6 +35,17 @@ class PaneContextTest {
     @Test fun shellMetaSaysShell() {
         val ctx = paneContexts(repos).getValue("p1").let { it.copy(pane = it.pane.copy(agent = null)) }
         assertEquals("herdr-mobile · shell", paneMeta(ctx))
+    }
+
+    @Test fun titleIsSessionNameWhenSet() {
+        val ctx = paneContexts(repos).getValue("p1").let { it.copy(pane = it.pane.copy(sessionName = "Fix login")) }
+        assertEquals("Fix login", paneTitle(ctx))
+    }
+
+    @Test fun titleFallsBackToWorkspaceLabel() {
+        val ctx = paneContexts(repos).getValue("p1")
+        assertEquals("chat-view", paneTitle(ctx))
+        assertEquals("chat-view", paneTitle(ctx.copy(pane = ctx.pane.copy(sessionName = " "))))
     }
 
     @Test fun relativeAgeBuckets() {
