@@ -1,8 +1,10 @@
 package dev.herdr.mobile.net
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -66,7 +68,12 @@ class CompanionClient(private val http: OkHttpClient = OkHttpClient()) {
                     is ServerFrame.PaneRead -> pending.remove(frame.reqId)?.complete(frame)
                     is ServerFrame.Ack -> pending.remove(frame.reqId)?.complete(frame)
                     is ServerFrame.ErrorFrame -> pending.remove(frame.reqId)?.complete(frame)
-                    is ServerFrame.TermOpened -> pending.remove(frame.reqId)?.complete(frame)
+                    // Nobody waits for it any more (the caller left or timed
+                    // out): close it, or it holds a terminal slot until reconnect.
+                    is ServerFrame.TermOpened ->
+                        if (pending.remove(frame.reqId)?.complete(frame) != true) {
+                            webSocket.send(ClientMsg.termClose(frame.termId))
+                        }
                     is ServerFrame.TermError -> if (frame.reqId.isNotEmpty()) pending.remove(frame.reqId)?.complete(frame)
                     is ServerFrame.ActionResult -> pending.remove(frame.reqId)?.complete(frame)
                     is ServerFrame.ChatSendResult -> pending.remove(frame.reqId)?.complete(frame)
@@ -115,14 +122,31 @@ class CompanionClient(private val http: OkHttpClient = OkHttpClient()) {
 
     fun send(raw: String) { ws?.send(raw) }
 
-    private suspend fun request(reqId: String, raw: String): ServerFrame {
+    /**
+     * Sends [raw] and waits up to 8 s for the reply to [reqId]. When the caller
+     * leaves without the reply (cancelled or timed out), [abandoned] gets a reply
+     * that had already arrived; one that arrives later is the reader's to handle.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class) // getCompleted
+    private suspend fun request(
+        reqId: String,
+        raw: String,
+        abandoned: ((ServerFrame) -> Unit)? = null,
+    ): ServerFrame {
         val d = CompletableDeferred<ServerFrame>()
         pending[reqId] = d
+        var received = false
         try {
             ws?.send(raw)
-            return withTimeout(8000) { d.await() }
+            return withTimeout(8000) { d.await() }.also { received = true }
         } finally {
             pending.remove(reqId)
+            // Exactly one side owns a reply nobody received: failing the
+            // deferred here makes a later complete() return false (the reader
+            // handles it); if it fails, the reply came first and is ours.
+            if (!received && !d.completeExceptionally(CancellationException("abandoned"))) {
+                abandoned?.invoke(d.getCompleted())
+            }
         }
     }
 
@@ -222,7 +246,8 @@ class CompanionClient(private val http: OkHttpClient = OkHttpClient()) {
 
     suspend fun openTerminal(target: String, cols: Int, rows: Int): String {
         val id = "r${seq.incrementAndGet()}"
-        return when (val f = request(id, ClientMsg.termOpen(id, target, cols, rows))) {
+        val abandoned = { f: ServerFrame -> if (f is ServerFrame.TermOpened) closeTerminal(f.termId) }
+        return when (val f = request(id, ClientMsg.termOpen(id, target, cols, rows), abandoned)) {
             is ServerFrame.TermOpened -> f.termId
             is ServerFrame.TermError -> throw RuntimeException(f.message)
             else -> throw RuntimeException("unexpected reply to term_open")

@@ -109,6 +109,55 @@ class CompanionClientTest {
         assertEquals("ops", result.single().label)
     }
 
+    // A terminal the companion opens after the caller stopped waiting (left the
+    // screen, or the 8 s timeout) has no owner: the client must close it, or it
+    // holds one of the companion's per-connection terminal slots until reconnect.
+    @Test fun closesATerminalThatOpensAfterTheCallerGaveUp() = runBlocking {
+        val openSeen = CompletableDeferred<WebSocket>()
+        var openReqId = ""
+        val closed = CompletableDeferred<String>()
+        server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("\"term_open\"")) {
+                    openReqId = Regex("\"reqId\":\"([^\"]+)\"").find(text)!!.groupValues[1]
+                    openSeen.complete(webSocket) // no reply yet
+                }
+                if (text.contains("\"term_close\"")) {
+                    closed.complete(Regex("\"termId\":\"([^\"]+)\"").find(text)!!.groupValues[1])
+                }
+            }
+        }))
+        server.start()
+        client = CompanionClient(http)
+        client.connect(server.url("/").toString().replace("http", "ws"))
+        val opening = launch(Dispatchers.Default) { client.openTerminal("t1", 80, 24) }
+        val ws = withTimeout(3000) { openSeen.await() }
+        opening.cancelAndJoin()
+        ws.send("""{"t":"term_opened","reqId":"$openReqId","termId":"t9"}""")
+        assertEquals("t9", withTimeout(3000) { closed.await() })
+    }
+
+    @Test fun keepsATerminalItsCallerReceived() = runBlocking {
+        val closed = CompletableDeferred<String>()
+        server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("\"term_open\"")) {
+                    val reqId = Regex("\"reqId\":\"([^\"]+)\"").find(text)!!.groupValues[1]
+                    webSocket.send("""{"t":"term_opened","reqId":"$reqId","termId":"t9"}""")
+                }
+                if (text.contains("\"term_close\"")) closed.complete("closed")
+            }
+        }))
+        server.start()
+        client = CompanionClient(http)
+        client.connect(server.url("/").toString().replace("http", "ws"))
+        assertEquals("t9", withTimeout(3000) { client.openTerminal("t1", 80, 24) })
+        delay(300)
+        assertFalse(closed.isCompleted)
+    }
+
     @Test fun sendAnswerSucceedsAndThrowsTheErrorCode() = runBlocking {
         server = MockWebServer()
         server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
