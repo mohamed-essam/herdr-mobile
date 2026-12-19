@@ -209,6 +209,11 @@ type pane struct {
 
 	// agent is the plugin name from the latest hello ("" = claude).
 	agent string
+
+	// movedFrom holds the ids of sessions that moved off this pane into a
+	// background job (see Claim). Their syncs are answered "moved" and change
+	// nothing: the pane's own process keeps heartbeating the old id.
+	movedFrom map[string]bool
 }
 
 type Hub struct {
@@ -219,6 +224,9 @@ type Hub struct {
 	onSummary  func(paneID string, s Summary)
 	onLimits   func([]limits.Window, int64)
 	nextSub    int
+	// configDir is Claude Code's config dir, where Claim reads transcripts;
+	// tests replace it.
+	configDir  func() string
 	nextMsg    int
 	answerWait time.Duration // the /answer hold; tests shorten it
 
@@ -235,7 +243,7 @@ func NewHub(now func() time.Time) *Hub {
 		now = time.Now
 	}
 	return &Hub{panes: map[string]*pane{}, now: now, onLiveness: func(string, bool) {}, onSummary: func(string, Summary) {}, onLimits: func([]limits.Window, int64) {},
-		notified: map[string]bool{}, summaries: map[string]Summary{}, answerWait: AnswerWait}
+		notified: map[string]bool{}, summaries: map[string]Summary{}, answerWait: AnswerWait, configDir: claudeConfigDir}
 }
 
 // SetOnLiveness registers the callback for chat-capable flips. It is called
@@ -277,7 +285,18 @@ func (h *Hub) SyncResync(paneID, sessionID string, events []json.RawMessage) ([]
 // snapshot chunk that references it, so no snapshot clears the store; the
 // LRU evicts by age.
 func (h *Hub) SyncBody(paneID, sessionID string, events []json.RawMessage, images map[string]Image) ([]OutMsg, bool) {
+	out, resync, _ := h.SyncMoved(paneID, sessionID, events, images)
+	return out, resync
+}
+
+// SyncMoved is SyncBody that also reports whether sessionID moved off the
+// pane (see Claim). Such a sync is not applied and is no heartbeat.
+func (h *Hub) SyncMoved(paneID, sessionID string, events []json.RawMessage, images map[string]Image) ([]OutMsg, bool, bool) {
 	h.mu.Lock()
+	if p := h.panes[paneID]; p != nil && sessionID != "" && p.movedFrom[sessionID] {
+		h.mu.Unlock()
+		return []OutMsg{}, false, true
+	}
 	p := h.get(paneID)
 	now := h.now()
 	p.lastSeen = now
@@ -304,7 +323,7 @@ func (h *Hub) SyncBody(paneID, sessionID string, events []json.RawMessage, image
 	if out == nil {
 		out = []OutMsg{}
 	}
-	return out, resync
+	return out, resync, false
 }
 
 func isChatEvent(t string) bool {

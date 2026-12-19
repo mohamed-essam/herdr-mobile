@@ -103,6 +103,13 @@ export type State = {
   // when that last listing ran (clock ms).
   commands: SlashCommand[] | null
   commandsAt: number
+  // A background session (CLAUDE_CODE_SESSION_KIND=bg) does not know its
+  // pane: it inherits the environment of whatever started the daemon. It asks
+  // the companion (/claim) every CLAIM_MS, by session id, which pane it
+  // continues; only a session sent to the background from a pane has one.
+  // `claimAt`: when it last asked (clock ms).
+  claiming: boolean
+  claimAt: number | undefined
 }
 
 export type QueuedImage = { id: string; img: ChatImage; bytes: number }
@@ -114,6 +121,7 @@ function queued(id: string, img: ChatImage): QueuedImage {
 const SYNC_MS = 1000
 // Commands come and go with plugin reloads; re-listed this often.
 const COMMANDS_MS = 30_000
+const CLAIM_MS = 5000
 
 function isV2(ev: Outgoing): boolean {
   return ev.type === 'agent' || ev.type === 'tasks' || ('agentId' in ev && ev.agentId !== undefined)
@@ -613,7 +621,37 @@ async function runCommand($: EngineInterface, s: State, m: { id: string; text: s
   }
 }
 
+// Asks the companion which pane this background session continues; on an
+// answer the session takes that pane as its own and resyncs.
+async function claim($: EngineInterface, s: State) {
+  const now = await $.clock.now()
+  if (s.claimAt !== undefined && now - s.claimAt < CLAIM_MS) return
+  s.claimAt = now
+  s.inFlight = true
+  try {
+    const res = await $.http.fetch('http://chat/claim', {
+      method: 'POST',
+      socketPath: s.socketPath,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: await $.session.id() }),
+    })
+    if (!res.ok) return
+    const { paneId } = JSON.parse(res.text) as { paneId?: unknown }
+    if (typeof paneId === 'string' && paneId) {
+      s.paneId = paneId
+      s.claiming = false
+      s.needResync = true
+    }
+  } catch {
+    // an older companion (no /claim) or none: asked again later
+  } finally {
+    s.inFlight = false
+  }
+}
+
 async function tick($: EngineInterface, s: State) {
+  if (s.inFlight) return
+  if (s.claiming) await claim($, s)
   if (s.inFlight || !s.paneId) return
   s.inFlight = true
   try {
@@ -642,10 +680,22 @@ async function tick($: EngineInterface, s: State) {
       s.offline = false
       resync($, s)
     }
-    const { messages = [], resync: again, threads } = JSON.parse(res.text) as {
+    const { messages = [], resync: again, threads, moved } = JSON.parse(res.text) as {
       messages?: { id: string; text: string }[]
       resync?: boolean
       threads?: boolean
+      moved?: boolean
+    }
+    // This session went to the background and continues in another process,
+    // which now holds the pane: stop.
+    if (moved === true) {
+      s.timer?.cancel()
+      s.timer = undefined
+      s.paneId = undefined
+      s.pending = []
+      s.imageQueue = []
+      s.threadQueue = []
+      return
     }
     // A companion that takes agents, threads and tasks says so in every
     // answer; the first such answer resends what was dropped before it.
@@ -835,6 +885,8 @@ export const register: Register = on => {
     usageGen: 0,
     commands: null,
     commandsAt: 0,
+    claiming: false,
+    claimAt: undefined,
   }
 
   // Only remembers the path; the read happens at the next resync.
@@ -864,16 +916,20 @@ export const register: Register = on => {
     // Headless children (claude -p, SDK) inherit HC_TERMINAL_ID / HERDR_PANE_ID (hc terminals set the former, the old herdr the latter); only the
     // interactive session owns the pane's chat and outbox.
     if (e.isInteractive !== true) return r
-    // So do background jobs (and the daemon's warm spares), which run in a pty
-    // of their own: a second session claiming the pane makes the companion
-    // swap between the two histories every tick.
-    if ((await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg') return r
-    s.paneId = (await $.env.get('HC_TERMINAL_ID')) || (await $.env.get('HERDR_PANE_ID'))
-    if (!s.paneId) return r
+    // So do background sessions (bg jobs and the daemon's spares, all with
+    // the environment of whatever started the daemon), whose ids would name
+    // the wrong pane: one claims a pane only when the companion links it to
+    // one, as the continuation of that pane's session (see claim).
+    const bg = (await $.env.get('CLAUDE_CODE_SESSION_KIND')) === 'bg'
+    s.claiming = bg
+    s.claimAt = undefined
+    s.paneId = bg ? undefined : (await $.env.get('HC_TERMINAL_ID')) || (await $.env.get('HERDR_PANE_ID'))
+    if (!s.paneId && !bg) return r
     s.cwd = e.cwd
     s.socketPath = await resolveSocket($)
     if (!s.socketPath) {
       s.paneId = undefined
+      s.claiming = false
       return r
     }
     // Hooks do no I/O: the first tick reads the session and sends hello + snapshot.

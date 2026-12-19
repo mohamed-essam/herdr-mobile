@@ -5,7 +5,7 @@ import { eventsFromTranscript } from '../hooks/transcript'
 import { linkSpawn, newAgentsState, recordWorkflow } from '../hooks/agents'
 import { taskFromLaunch } from '../hooks/tasks'
 
-const state = (paneId: string | undefined): State => ({ paneId, sessionId: '', cwd: '', socketPath: '', pending: [], imageQueue: [], offline: false, inFlight: false, building: false, submitChain: Promise.resolve(), needResync: false, lastState: undefined, timer: undefined, transcriptPath: undefined, historyLacksPath: false, openQuestions: new Map(), agents: newAgentsState(), tasks: new Map(), tasksQueued: false, threadQueue: [], threads: true, threadsMissed: false, usage: null, usageGen: 0, commands: null, commandsAt: 0 })
+const state = (paneId: string | undefined): State => ({ paneId, sessionId: '', cwd: '', socketPath: '', pending: [], imageQueue: [], offline: false, inFlight: false, building: false, submitChain: Promise.resolve(), needResync: false, lastState: undefined, timer: undefined, transcriptPath: undefined, historyLacksPath: false, openQuestions: new Map(), agents: newAgentsState(), tasks: new Map(), tasksQueued: false, threadQueue: [], threads: true, threadsMissed: false, usage: null, usageGen: 0, commands: null, commandsAt: 0, claiming: false, claimAt: undefined })
 
 const MB = 1024 * 1024
 const FETCH_BODY_LIMIT = 4 * MB
@@ -47,7 +47,10 @@ function world(on: On, opts: { pane?: string; down?: () => boolean; nosock?: boo
   const outbox: { id: string; text: string }[] = []
   const submitted: string[] = []
   // `threads`: the answer says the companion takes agents, threads and tasks.
-  const answer = { resync: false, threads: opts.threads ?? true }
+  const answer = { resync: false, threads: opts.threads ?? true, moved: false }
+  // /claim: the pane it answers ('' = none); each asking session id in `claims`.
+  const claim = { paneId: '' }
+  const claims: string[] = []
   const current = { id: 'sess-1', history: [
     { role: 'user', content: [{ type: 'text', text: 'earlier question' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }] },
@@ -135,6 +138,10 @@ function world(on: On, opts: { pane?: string; down?: () => boolean; nosock?: boo
   on('session.messages', () => { counts.messages++; return { value: current.history as never } })
   on('http.fetch', ($, e) => {
     if (opts.down?.()) throw new Error('ECONNREFUSED')
+    if (e.url === 'http://chat/claim') {
+      claims.push(JSON.parse(String(e.init?.body)).sessionId)
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ paneId: claim.paneId }) } }
+    }
     expect(e.url).toBe('http://chat/sync')
     expect(e.init?.socketPath).toBe(opts.xdg ? `${opts.xdg}/herdr-mobile/chat.sock` : '/s/chat.sock')
     // The engine refuses a request body over 4 MiB characters before sending it.
@@ -142,7 +149,7 @@ function world(on: On, opts: { pane?: string; down?: () => boolean; nosock?: boo
     sizes.push(String(e.init?.body).length)
     syncs.push(JSON.parse(String(e.init?.body)))
     const messages = outbox.splice(0)
-    const body = { messages, ...(answer.resync ? { resync: true } : {}), ...(answer.threads ? { threads: true } : {}) }
+    const body = { messages, ...(answer.resync ? { resync: true } : {}), ...(answer.threads ? { threads: true } : {}), ...(answer.moved ? { moved: true } : {}) }
     answer.resync = false
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
   })
@@ -162,7 +169,7 @@ function world(on: On, opts: { pane?: string; down?: () => boolean; nosock?: boo
     return { text: e.text }
   })
   return {
-    clock, syncs, sizes, outbox, submitted, ran, cmd, current, answer, files, reads, finds, runs, seds, tail, counts, scans, mtimes, scan, agentList,
+    clock, syncs, sizes, claim, claims, outbox, submitted, ran, cmd, current, answer, files, reads, finds, runs, seds, tail, counts, scans, mtimes, scan, agentList,
     hold() { let release!: () => void; submitGate = new Promise(r => (release = r)); return release },
     holdReads() { let release!: () => void; readGate = new Promise(r => (release = r)); return release },
     all: () => syncs.flatMap(s => s.events),
@@ -1060,11 +1067,41 @@ describe('herdr-chat', () => {
     expect(w.syncs.length).toBe(0)
   })
 
-  test('a background session (a bg job or its spare) leaves the pane alone', async ($, on) => {
+  test('a background session the companion links to no pane leaves every pane alone', async ($, on) => {
     const w = world(on, { env: { CLAUDE_CODE_SESSION_KIND: 'bg' } })
     await start($)
-    await w.clock.advance(3000)
+    await w.clock.advance(11000)
     expect(w.syncs.length).toBe(0)
+    // It asks by its own session id, every 5 s, never naming its env's pane.
+    expect(w.claims).toEqual(['sess-1', 'sess-1', 'sess-1'])
+  })
+
+  test('a background session the companion links to a pane takes that pane, not its env’s', async ($, on) => {
+    const w = world(on, { env: { CLAUDE_CODE_SESSION_KIND: 'bg', HC_TERMINAL_ID: 't-wrong' } })
+    await start($)
+    await w.clock.advance(1000)
+    expect(w.syncs.length).toBe(0)
+    w.claim.paneId = 't1'
+    await w.clock.advance(5000)
+    await w.clock.advance(2000)
+    expect(w.syncs.length > 0).toBe(true)
+    expect(new Set(w.syncs.map(s => s.paneId))).toEqual(new Set(['t1']))
+    expect(w.snapshots()[0]!.sessionId).toBe('sess-1')
+    const asked = w.claims.length
+    await w.clock.advance(10000)
+    expect(w.claims.length).toBe(asked)
+  })
+
+  test('a session answered "moved" stops syncing', async ($, on) => {
+    const w = world(on)
+    await start($)
+    await w.clock.advance(2000)
+    w.answer.moved = true
+    await w.clock.advance(1000)
+    const n = w.syncs.length
+    w.answer.moved = false
+    await w.clock.advance(5000)
+    expect(w.syncs.length).toBe(n)
   })
 
   test('history comes from the transcript named by classic.SessionStart', async ($, on) => {

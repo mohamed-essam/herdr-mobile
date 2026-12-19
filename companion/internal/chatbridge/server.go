@@ -114,6 +114,18 @@ type syncRes struct {
 	Messages []OutMsg `json:"messages"`
 	Resync   bool     `json:"resync,omitempty"`
 	Threads  bool     `json:"threads"`
+	// Moved tells a mod its session continued elsewhere (a background job
+	// claimed the pane): it stops syncing.
+	Moved bool `json:"moved,omitempty"`
+}
+
+type claimReq struct {
+	SessionID string `json:"sessionId"`
+}
+
+// claimRes is the /claim answer: the pane the session continues, "" for none.
+type claimRes struct {
+	PaneID string `json:"paneId"`
 }
 
 // Handler serves the mod's endpoints: POST /sync, and POST /answer, a
@@ -126,10 +138,22 @@ func (h *Hub) Handler() http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		h.SetUsage(req.PaneID, req.Usage)
-		msgs, resync := h.SyncBody(req.PaneID, req.SessionID, req.Events, req.Images)
+		if !h.moved(req.PaneID, req.SessionID) {
+			h.SetUsage(req.PaneID, req.Usage)
+		}
+		msgs, resync, moved := h.SyncMoved(req.PaneID, req.SessionID, req.Events, req.Images)
 		w.Header().Set("content-type", "application/json")
-		_ = json.NewEncoder(w).Encode(syncRes{Messages: msgs, Resync: resync, Threads: true})
+		_ = json.NewEncoder(w).Encode(syncRes{Messages: msgs, Resync: resync, Threads: true, Moved: moved})
+	})
+	// A background session asks which pane it continues (see Claim).
+	mux.HandleFunc("POST /claim", func(w http.ResponseWriter, r *http.Request) {
+		var req claimReq
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(claimRes{PaneID: h.Claim(req.SessionID)})
 	})
 	mux.HandleFunc("POST /answer", func(w http.ResponseWriter, r *http.Request) {
 		var req answerReq
